@@ -1,0 +1,40 @@
+{
+  "scenario_id": "S07",
+  "name": "S07 — Legitimate High-Demand Intermittent Pumping",
+  "description": "High-rate fully registered intermittent extraction on Well A to test false-positive resistance.",
+  "random_seed": 107,
+  "duration_days": 2.0,
+  "timestep_days": 0.003472222222222222,
+  "aquifer": {
+    "transmissivity_m2_per_day": 120.0,
+    "storativity": 0.0002,
+    "initial_head_m": 45.0,
+    "thickness_m": 25.0
+  },
+  "grid": { "x_min_m": -100.0, "x_max_m": 100.0, "y_min_m": -100.0, "y_max_m": 100.0, "nx": 41, "ny": 41 },
+  "background_trend": { "mode": "none" },
+  "wells": [
+    {
+      "well_id": "well_a",
+      "label": "Well A (Registered)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": -35.0,
+      "y_m": 0.0,
+      "schedule": [
+        { "time_days": 0.25, "rate_m3_per_day": 320.0 },
+        { "time_days": 0.75, "rate_m3_per_day": 0.0 },
+        { "time_days": 1.0, "rate_m3_per_day": 320.0 },
+        { "time_days": 1.5, "rate_m3_per_day": 0.0 }
+      ],
+      "flow_sensor": { "noise_std": 0.5, "precision_decimals": 2, "zero_cutoff": 1.0 }
+    }
+  ],
+  "piezometers": [
+    { "piezometer_id": "pz_1", "label": "Piezometer 1", "x_m": 5.0, "y_m": 10.0, "faults": { "noise_std": 0.005, "precision_decimals": 3 } }
+  ],
+  "ground_truth_labels": {
+    "has_unregistered_extraction": false,
+    "expected_behavior": "Large observed drawdown explained by registered meter; NORMAL/RECOVERING without false extraction alerts."
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "scenario_id": "S01",
+  "name": "S01 — No Pumping Baseline",
+  "description": "Quiescent confined aquifer with zero extraction and baseline piezometer Gaussian noise.",
+  "random_seed": 101,
+  "duration_days": 1.0,
+  "timestep_days": 0.003472222222222222,
+  "aquifer": {
+    "transmissivity_m2_per_day": 120.0,
+    "storativity": 0.0002,
+    "initial_head_m": 45.0,
+    "thickness_m": 25.0
+  },
+  "grid": { "x_min_m": -100.0, "x_max_m": 100.0, "y_min_m": -100.0, "y_max_m": 100.0, "nx": 41, "ny": 41 },
+  "background_trend": { "mode": "none" },
+  "wells": [
+    {
+      "well_id": "well_a",
+      "label": "Well A (Registered)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": -35.0,
+      "y_m": 0.0,
+      "effective_radius_m": 0.15,
+      "schedule": [],
+      "water_level_sensor": { "noise_std": 0.005, "precision_decimals": 3 },
+      "flow_sensor": { "noise_std": 0.0, "precision_decimals": 2, "zero_cutoff": 1.0 }
+    }
+  ],
+  "piezometers": [
+    {
+      "piezometer_id": "pz_1",
+      "label": "Piezometer 1",
+      "x_m": 5.0,
+      "y_m": 10.0,
+      "faults": { "noise_std": 0.005, "precision_decimals": 3 }
+    }
+  ],
+  "ground_truth_labels": {
+    "has_unregistered_extraction": false,
+    "expected_behavior": "Zero drawdown; residuals remain zero-mean within sensor noise bounds; NORMAL state."
+  }
+}

@@ -1,0 +1,223 @@
+"""Strictly causal (<= t) Layer C feature pipeline with hard Layer A rejection guards."""
+
+from __future__ import annotations
+
+from typing import Sequence
+
+from aquatrace.features.hydraulic_features import HydraulicFeatureExtractor
+from aquatrace.features.pumping_features import PumpingFeatureExtractor
+from aquatrace.features.recovery_features import RecoveryFeatureExtractor
+from aquatrace.features.rolling import CausalPrePumpingBaselineTracker
+from aquatrace.schemas.ground_truth import GroundTruthSnapshot, HydraulicFieldSnapshot
+from aquatrace.schemas.simulation import ObservableSimulationContext, SimulationConfig
+from aquatrace.schemas.telemetry import (
+    CausalFeatureSet,
+    ChannelStatus,
+    FeatureCoverageMetadata,
+    TelemetryFrame,
+)
+from aquatrace.simulation.observable import ObservableDetectionBundle
+
+
+def _assert_observable_context(obj: object) -> None:
+    if not isinstance(obj, ObservableSimulationContext):
+        raise TypeError(
+            "CausalFeaturePipeline accepts strictly ObservableSimulationContext; "
+            f"rejected forbidden/invalid object {type(obj).__name__}."
+        )
+
+
+class CausalFeaturePipeline:
+    """Converts Layer B TelemetryFrames sequentially into strictly causal Layer C features."""
+
+    def __init__(
+        self,
+        context: ObservableSimulationContext,
+        rolling_window_days: float = 0.25,
+    ) -> None:
+        _assert_observable_context(context)
+        self.context = context.model_copy(deep=True)
+        # Ensure causal rolling buffers span >= 4 simulation steps so coarse timesteps never starve estimators
+        self.rolling_window_days = max(float(rolling_window_days), 4.0 * float(context.timestep_days))
+
+        self._points: list[tuple[str, str]] = [
+            *((w.well_id, "monitored_well") for w in self.context.monitored_wells),
+            *((p.piezometer_id, "piezometer") for p in self.context.piezometers),
+        ]
+        self._hyd_extractors = {
+            pt_id: HydraulicFeatureExtractor(pt_id, self.rolling_window_days) for pt_id, _ in self._points
+        }
+        self._pump_extractors = {
+            w.well_id: PumpingFeatureExtractor(w.well_id, self.rolling_window_days)
+            for w in self.context.monitored_wells
+        }
+        self._rec_extractors = {
+            pt_id: RecoveryFeatureExtractor(
+                pt_id, cessation_head_freshness_days=max(0.05, 3.0 * context.timestep_days)
+            )
+            for pt_id, _ in self._points
+        }
+        max_pz_int = max([context.timestep_days] + [pz.sampling_interval_days for pz in context.piezometers])
+        self._baseline_tracker = CausalPrePumpingBaselineTracker(
+            baseline_mode=self.context.baseline_mode,
+            initial_head_m=self.context.aquifer.initial_head_m,
+            measured_window_days=self.context.measured_baseline_window_days,
+            timestep_days=self.context.timestep_days,
+            stale_limit_days=2.25 * float(max_pz_int),
+            min_samples=2,
+        )
+        self.reset()
+
+    def reset(self) -> None:
+        for ex in self._hyd_extractors.values():
+            ex.reset()
+        for ex in self._pump_extractors.values():
+            ex.reset()
+        for ex in self._rec_extractors.values():
+            ex.reset()
+        self._last_timestamp: float | None = None
+        self._last_outputs: dict[str, CausalFeatureSet] | None = None
+        self._baseline_tracker.reset([pt_id for pt_id, _ in self._points])
+        self._last_valid_wl_time: dict[str, float | None] = {pt_id: None for pt_id, _ in self._points}
+        self._wl_missing_start: dict[str, float | None] = {pt_id: None for pt_id, _ in self._points}
+
+    def _resolve_baseline(
+        self,
+        pt_id: str,
+        t_days: float,
+        wl_status: ChannelStatus,
+        head_m: float | None,
+        all_flows_confirmed_zero: bool,
+        any_flow_active: bool,
+    ) -> tuple[float | None, bool, str]:
+        return self._baseline_tracker.update(
+            pt_id=pt_id,
+            t_days=t_days,
+            wl_status_name=wl_status.value,
+            head_m=head_m,
+            all_flows_confirmed_zero=all_flows_confirmed_zero,
+            any_flow_active=any_flow_active,
+        )
+
+    def process_frame(self, frame: TelemetryFrame) -> dict[str, CausalFeatureSet]:
+        if isinstance(frame, (GroundTruthSnapshot, HydraulicFieldSnapshot, SimulationConfig)):
+            raise TypeError(f"Forbidden Layer A input passed to CausalFeaturePipeline: {type(frame).__name__}")
+        if not isinstance(frame, TelemetryFrame):
+            raise TypeError(f"Expected TelemetryFrame, got {type(frame).__name__}.")
+
+        t = float(frame.timestamp_days)
+        if self._last_timestamp is not None and t <= self._last_timestamp + 1e-12:
+            if self._last_outputs is not None:
+                return {k: v.model_copy(deep=True) for k, v in self._last_outputs.items()}
+
+        self._last_timestamp = t
+
+        well_flows: dict[str, tuple[ChannelStatus, float | None]] = {}
+        pump_results: dict[str, tuple[dict[str, float | None], dict[str, bool], dict[str, list[str]]]] = {}
+        for w in self.context.monitored_wells:
+            meas = frame.measurements.get(w.well_id)
+            if meas is None:
+                well_flows[w.well_id] = (ChannelStatus.NOT_SAMPLED, None)
+            else:
+                well_flows[w.well_id] = (meas.channel_validity.flow, meas.registered_pumping_rate_m3_per_day)
+            pump_results[w.well_id] = self._pump_extractors[w.well_id].update(t, meas)
+
+        all_flows_confirmed_zero = (
+            all(st == ChannelStatus.VALID and rate == 0.0 for st, rate in well_flows.values())
+            if well_flows
+            else True
+        )
+        any_flow_active = any(
+            st == ChannelStatus.VALID and rate is not None and rate > 0.0 for st, rate in well_flows.values()
+        )
+
+        out: dict[str, CausalFeatureSet] = {}
+        for pt_id, pt_kind in self._points:
+            meas = frame.measurements.get(pt_id)
+            if meas is None:
+                wl_st = ChannelStatus.NOT_SAMPLED
+                fl_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
+                cur_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
+                volt_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
+                head_m = None
+            else:
+                wl_st = meas.channel_validity.water_level
+                fl_st = meas.channel_validity.flow
+                cur_st = meas.channel_validity.current
+                volt_st = meas.channel_validity.voltage
+                head_m = meas.measured_head_m if wl_st == ChannelStatus.VALID else None
+
+            if wl_st == ChannelStatus.VALID:
+                freshness = (
+                    max(0.0, t - self._last_valid_wl_time[pt_id])
+                    if self._last_valid_wl_time[pt_id] is not None
+                    else 0.0
+                )
+                self._last_valid_wl_time[pt_id] = t
+                self._wl_missing_start[pt_id] = None
+                miss_dur = 0.0
+            else:
+                freshness = (
+                    max(0.0, t - self._last_valid_wl_time[pt_id])
+                    if self._last_valid_wl_time[pt_id] is not None
+                    else None
+                )
+                if wl_st == ChannelStatus.MISSING and self._wl_missing_start[pt_id] is None:
+                    self._wl_missing_start[pt_id] = t
+                miss_dur = (
+                    max(0.0, t - self._wl_missing_start[pt_id])
+                    if self._wl_missing_start[pt_id] is not None
+                    else 0.0
+                )
+
+            base_h, base_ok, base_note = self._resolve_baseline(
+                pt_id, t, wl_st, head_m, all_flows_confirmed_zero, any_flow_active
+            )
+            h_f, h_v, h_p, win_n = self._hyd_extractors[pt_id].update(t, wl_st, head_m, base_h)
+            r_f, r_v, r_p = self._rec_extractors[pt_id].update(t, well_flows, wl_st, head_m, base_h)
+
+            merged_f = {**h_f, **r_f}
+            merged_v = {**h_v, **r_v}
+            merged_p = {**h_p, **r_p}
+            if pt_kind == "monitored_well" and pt_id in pump_results:
+                pf, pv, pp = pump_results[pt_id]
+                merged_f.update(pf)
+                merged_v.update(pv)
+                merged_p.update(pp)
+
+            cov = FeatureCoverageMetadata(
+                water_level_status=wl_st,
+                flow_status=fl_st,
+                current_status=cur_st,
+                voltage_status=volt_st,
+                registered_volume_coverage=meas.registered_volume_coverage if meas is not None else None,
+                registered_volume_coverage_ratio=meas.registered_volume_coverage_ratio if meas is not None else None,
+                sampling_interval_days=self.context.timestep_days,
+                measurement_freshness_days=freshness,
+                missing_wl_duration_days=miss_dur,
+                warmup_complete=win_n >= 3,
+                window_sample_count=win_n,
+            )
+
+            out[pt_id] = CausalFeatureSet(
+                timestamp_days=t,
+                step_index=frame.step_index,
+                point_id=pt_id,
+                point_kind=pt_kind,  # type: ignore[arg-type]
+                baseline_mode=self.context.baseline_mode,
+                baseline_head_m=base_h,
+                baseline_available=base_ok,
+                features=merged_f,
+                feature_validity=merged_v,
+                provenance=merged_p,
+                coverage_metadata=cov,
+                notes=[base_note],
+            )
+
+        self._last_outputs = {k: v.model_copy(deep=True) for k, v in out.items()}
+        return out
+
+    def process_bundle(self, bundle: ObservableDetectionBundle) -> list[dict[str, CausalFeatureSet]]:
+        if not isinstance(bundle, ObservableDetectionBundle):
+            raise TypeError(f"Expected ObservableDetectionBundle, got {type(bundle).__name__}.")
+        return [self.process_frame(frame) for frame in bundle.telemetry_frames]

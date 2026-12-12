@@ -1,0 +1,75 @@
+"""Re-exported Pydantic v2 data contracts for AquaTrace Digital Twin."""
+
+from aquatrace.schemas.aquifer import AquiferConfig, GridConfig, PrescribedBackgroundTrend
+from aquatrace.schemas.detection import (
+    BorewellFingerprint,
+    DetectionEvidence,
+    DetectionOutput,
+    DetectionState,
+    ExpectedResponseStatus,
+    ExpectedResponseUncertaintyConfig,
+    HydraulicResidualFrame,
+    MethodComparisonScores,
+    PointExpectedResponseAndResidual,
+    RecoveryAssessment,
+    RecoveryPhase,
+    UncertaintyBreakdown,
+)
+from aquatrace.schemas.ground_truth import GroundTruthSnapshot, HydraulicFieldSnapshot
+from aquatrace.schemas.simulation import (
+    BaselineMode,
+    ObservablePiezometerView,
+    ObservableSimulationContext,
+    ObservableWellView,
+    SimulationConfig,
+    SimulationGroundTruthLabels,
+)
+from aquatrace.schemas.telemetry import (
+    CausalFeatureSet,
+    ChannelStatus,
+    ChannelValidity,
+    FeatureCoverageMetadata,
+    ObservableMeasurement,
+    SensorQualityFlag,
+    SyntheticElectricalTelemetry,
+    TelemetryFrame,
+)
+from aquatrace.schemas.wells import PiezometerConfig, PumpingStepEvent, VirtualSensorConfig, WellConfig
+
+__all__ = [
+    "AquiferConfig",
+    "BaselineMode",
+    "BorewellFingerprint",
+    "CausalFeatureSet",
+    "ChannelStatus",
+    "ChannelValidity",
+    "DetectionEvidence",
+    "DetectionOutput",
+    "DetectionState",
+    "ExpectedResponseStatus",
+    "ExpectedResponseUncertaintyConfig",
+    "FeatureCoverageMetadata",
+    "GridConfig",
+    "GroundTruthSnapshot",
+    "HydraulicFieldSnapshot",
+    "HydraulicResidualFrame",
+    "MethodComparisonScores",
+    "ObservableMeasurement",
+    "ObservablePiezometerView",
+    "ObservableSimulationContext",
+    "ObservableWellView",
+    "PiezometerConfig",
+    "PointExpectedResponseAndResidual",
+    "PrescribedBackgroundTrend",
+    "PumpingStepEvent",
+    "RecoveryAssessment",
+    "RecoveryPhase",
+    "SensorQualityFlag",
+    "SimulationConfig",
+    "SimulationGroundTruthLabels",
+    "SyntheticElectricalTelemetry",
+    "TelemetryFrame",
+    "UncertaintyBreakdown",
+    "VirtualSensorConfig",
+    "WellConfig",
+]

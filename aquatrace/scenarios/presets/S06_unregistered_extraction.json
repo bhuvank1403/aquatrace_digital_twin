@@ -1,0 +1,58 @@
+{
+  "scenario_id": "S06",
+  "name": "S06 — Registered + Unregistered Extraction",
+  "description": "Monitored Well A pumps 180 m^3/day while hidden unmonitored Well B starts extracting 240 m^3/day at t=0.6 d.",
+  "random_seed": 106,
+  "duration_days": 2.0,
+  "timestep_days": 0.003472222222222222,
+  "aquifer": {
+    "transmissivity_m2_per_day": 120.0,
+    "storativity": 0.0002,
+    "initial_head_m": 45.0,
+    "thickness_m": 25.0
+  },
+  "grid": { "x_min_m": -100.0, "x_max_m": 100.0, "y_min_m": -100.0, "y_max_m": 100.0, "nx": 41, "ny": 41 },
+  "background_trend": { "mode": "none" },
+  "wells": [
+    {
+      "well_id": "well_a",
+      "label": "Well A (Registered)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": -35.0,
+      "y_m": 0.0,
+      "effective_radius_m": 0.15,
+      "schedule": [
+        { "time_days": 0.1, "rate_m3_per_day": 180.0 }
+      ],
+      "water_level_sensor": { "noise_std": 0.005, "precision_decimals": 3 },
+      "flow_sensor": { "noise_std": 0.5, "precision_decimals": 2, "zero_cutoff": 1.0 }
+    },
+    {
+      "well_id": "well_b",
+      "label": "Well B (Hidden Unmonitored)",
+      "role": "unmonitored",
+      "monitored": false,
+      "x_m": 30.0,
+      "y_m": 15.0,
+      "effective_radius_m": 0.15,
+      "schedule": [
+        { "time_days": 0.6, "rate_m3_per_day": 240.0 }
+      ]
+    }
+  ],
+  "piezometers": [
+    {
+      "piezometer_id": "pz_1",
+      "label": "Piezometer 1",
+      "x_m": 5.0,
+      "y_m": 10.0,
+      "faults": { "noise_std": 0.005, "precision_decimals": 3 }
+    }
+  ],
+  "ground_truth_labels": {
+    "has_unregistered_extraction": true,
+    "anomaly_onset_days": 0.6,
+    "expected_behavior": "Residual ~0 before t=0.6 d; persistent positive R_head > 1.0 m after onset triggering POSSIBLE_UNEXPLAINED_DRAWDOWN."
+  }
+}

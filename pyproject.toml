@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aquatrace-digital-twin"
+version = "0.1.0"
+description = "Python-only interactive confined-aquifer groundwater monitoring digital twin"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "streamlit>=1.60,<2.0",
+    "numpy>=2.0,<3.0",
+    "scipy>=1.14,<2.0",
+    "pandas>=2.2,<4.0",
+    "plotly>=6.0,<8.0",
+    "scikit-learn>=1.6,<2.0",
+    "pydantic>=2.10,<3.0",
+    "joblib>=1.4,<2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0,<10.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aquatrace*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"
