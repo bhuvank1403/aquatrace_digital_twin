@@ -215,3 +215,180 @@ class RecoveryAssessment(BaseModel):
     forecast_expected_drawdown_m: list[float] = Field(default_factory=list)
     forecast_lower_drawdown_m: list[float] = Field(default_factory=list)
     forecast_upper_drawdown_m: list[float] = Field(default_factory=list)
+
+
+class SegmentedEventState(str, Enum):
+    """Deterministic operational event state machine values (Layers B-D strictly)."""
+
+    BASELINE = "BASELINE"
+    PUMPING_STARTED = "PUMPING_STARTED"
+    ACTIVE_PUMPING = "ACTIVE_PUMPING"
+    PUMPING_STOPPED = "PUMPING_STOPPED"
+    RECOVERY = "RECOVERY"
+    POSSIBLE_UNEXPLAINED_EXTRACTION = "POSSIBLE_UNEXPLAINED_EXTRACTION"
+    SENSOR_QUALITY_WARNING = "SENSOR_QUALITY_WARNING"
+    AMBIGUOUS_RESPONSE = "AMBIGUOUS_RESPONSE"
+    EVENT_COMPLETED = "EVENT_COMPLETED"
+
+
+class PumpingTransitionMarker(BaseModel):
+    """Discrete observable registered pump startup, shutdown, or step-change milestone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp_days: float = Field(..., ge=0.0)
+    step_index: int = Field(..., ge=0)
+    aquifer_id: str
+    well_id: str
+    transition_kind: Literal["PUMPING_STARTED", "PUMPING_STOPPED", "RATE_STEP_CHANGE"]
+    previous_rate_m3_per_day: float = Field(..., ge=0.0)
+    new_rate_m3_per_day: float = Field(..., ge=0.0)
+    partial_aquifer_shutdown: bool = False
+    active_wells_after: list[str] = Field(default_factory=list)
+
+
+class PiezometerFingerprintAssessment(BaseModel):
+    """Per-piezometer deterministic comparison against expected registered aquifer response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    piezometer_id: str
+    aquifer_layer_id: str
+    water_level_status: str
+    residual_status: str
+    observed_drawdown_m: float | None = None
+    expected_drawdown_m: float | None = None
+    head_residual_m: float | None = None
+    residual_uncertainty_m: float | None = None
+    physics_z_score: float | None = None
+    normalized_compliance_ratio: float | None = None
+    is_exceeding_3sigma: bool = False
+    is_persisting_anomaly: bool = False
+    has_sensor_fault: bool = False
+
+
+SpatialConsistencyKind = Literal[
+    "CONSISTENT_WITH_REGISTERED",
+    "COHERENT_MULTI_PZ_EXCESS",
+    "SINGLE_PZ_ISOLATED_ANOMALY",
+    "SPATIALLY_UNIFORM_OFFSET",
+    "INSUFFICIENT_COVERAGE",
+    "FAULT_DOMINATED",
+]
+
+
+class AquiferMultiPiezometerResponse(BaseModel):
+    """Aquifer-scoped deterministic multi-piezometer response fingerprint summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp_days: float = Field(..., ge=0.0)
+    step_index: int = Field(..., ge=0)
+    aquifer_id: str
+    registered_wells_in_aquifer: list[str] = Field(default_factory=list)
+    connected_piezometers: list[str] = Field(default_factory=list)
+    valid_piezometers: list[str] = Field(default_factory=list)
+    affected_piezometers: list[str] = Field(default_factory=list)
+    unaffected_piezometers: list[str] = Field(default_factory=list)
+    faulted_or_missing_piezometers: list[str] = Field(default_factory=list)
+    per_piezometer: dict[str, PiezometerFingerprintAssessment] = Field(default_factory=dict)
+    mean_head_residual_m: float | None = None
+    max_head_residual_m: float | None = None
+    max_z_score: float | None = None
+    spatial_cosine_similarity: float | None = None
+    spatial_consistency: SpatialConsistencyKind = "INSUFFICIENT_COVERAGE"
+    sensor_vs_aquifer_interpretation: str = ""
+    limitations: list[str] = Field(default_factory=list)
+
+
+class OperationalEventSegment(BaseModel):
+    """Single deterministic operational event interval or milestone record (zero Layer A truth)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str
+    event_state: SegmentedEventState
+    aquifer_id: str
+    start_time_days: float = Field(..., ge=0.0)
+    end_time_days: float = Field(..., ge=0.0)
+    duration_days: float = Field(default=0.0, ge=0.0)
+    start_step: int = Field(..., ge=0)
+    end_step: int = Field(..., ge=0)
+    is_active: bool = True
+    completion_status: Literal[
+        "ACTIVE",
+        "CLOSED",
+        "RECOVERED",
+        "INTERRUPTED",
+        "SIMULATION_END",
+        "MILESTONE",
+    ] = "ACTIVE"
+    incomplete_recovery: bool = False
+    active_registered_wells: list[str] = Field(default_factory=list)
+    registered_rates_m3_per_day: dict[str, float | None] = Field(default_factory=dict)
+    transition_markers: list[PumpingTransitionMarker] = Field(default_factory=list)
+    affected_piezometers: list[str] = Field(default_factory=list)
+    unaffected_piezometers: list[str] = Field(default_factory=list)
+    faulted_or_missing_piezometers: list[str] = Field(default_factory=list)
+    peak_residual_m: float | None = None
+    peak_z_score: float | None = None
+    uncertainty_at_peak_m: float | None = None
+    peak_step_index: int | None = None
+    peak_timestamp_days: float | None = None
+    sensor_quality_status: str = "VALID"
+    evidence_level: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"] = "MODERATE"
+    spatial_consistency: SpatialConsistencyKind = "INSUFFICIENT_COVERAGE"
+    explanation: str = ""
+    limitations: list[str] = Field(default_factory=list)
+    alternative_explanations: list[str] = Field(default_factory=list)
+
+
+class AquiferEventStatusSnapshot(BaseModel):
+    """Per-step event segmentation snapshot for one hydraulically solved aquifer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp_days: float = Field(..., ge=0.0)
+    step_index: int = Field(..., ge=0)
+    aquifer_id: str
+    active_state: SegmentedEventState
+    active_event_id: str
+    recent_transitions: list[PumpingTransitionMarker] = Field(default_factory=list)
+
+
+class OperationalEventReport(BaseModel):
+    """Strictly observable operational event report (excludes ALL Layer A ground truth)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_id: str
+    event_id: str
+    scenario_id: str
+    event_type: SegmentedEventState
+    classification: str
+    start_time_days: float = Field(..., ge=0.0)
+    end_time_days: float = Field(..., ge=0.0)
+    duration_days: float = Field(..., ge=0.0)
+    completion_status: str
+    incomplete_recovery: bool = False
+    generated_at_sim_time_days: float = Field(..., ge=0.0)
+    aquifer_id: str
+    aquifer_name: str
+    affected_piezometers: list[str] = Field(default_factory=list)
+    unaffected_piezometers: list[str] = Field(default_factory=list)
+    faulted_or_missing_piezometers: list[str] = Field(default_factory=list)
+    registered_pump_activity: list[dict[str, object]] = Field(default_factory=list)
+    expected_hydraulic_response: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    observed_hydraulic_response: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    residual_and_uncertainty: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    sensor_quality_status: str
+    evidence_level: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"]
+    spatial_consistency: str
+    explanation: str
+    limitations: list[str] = Field(default_factory=list)
+    alternative_explanations: list[str] = Field(default_factory=list)
+    disclaimer: str = (
+        "Synthetic confined Theis simulation output using strictly observable Layer B-D telemetry only. "
+        "Does not include hidden simulation truth, claim real-world field validation, localize unknown "
+        "sources, or establish legal proof of unauthorized extraction."
+    )

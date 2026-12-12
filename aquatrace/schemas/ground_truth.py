@@ -15,6 +15,7 @@ class HydraulicFieldSnapshot(BaseModel):
 
     timestamp_days: float = Field(..., ge=0.0)
     step_index: int = Field(..., ge=0)
+    aquifer_id: str = "aq_primary"
     is_ground_truth: bool = True
     x_coords_m: list[float]
     y_coords_m: list[float]

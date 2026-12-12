@@ -155,6 +155,10 @@ class _ObservableWellScheduleTracker:
             y_m=self.well_view.y_m,
             effective_radius_m=self.well_view.effective_radius_m,
             reference_elevation_m=self.well_view.reference_elevation_m,
+            aquifer_layer_id=self.well_view.aquifer_layer_id,
+            screen_top_depth_m=self.well_view.screen_top_depth_m,
+            screen_bottom_depth_m=self.well_view.screen_bottom_depth_m,
+            water_level_monitored=self.well_view.water_level_monitored,
             schedule=list(self.events),
         )
 
@@ -254,8 +258,16 @@ class ExpectedHydraulicResponseEngine:
             else 2.25 * float(max_pz_int)
         )
 
+        default_aq = self.context.aquifer.default_aquifer_id
+        self._well_aquifer: dict[str, str] = {
+            w.well_id: w.aquifer_layer_id or default_aq for w in self.context.monitored_wells
+        }
+        self._point_aquifer: dict[str, str] = {
+            **{w.well_id: w.aquifer_layer_id or default_aq for w in self.context.monitored_wells if w.water_level_monitored},
+            **{p.piezometer_id: p.aquifer_layer_id or default_aq for p in self.context.piezometers},
+        }
         self._points: list[tuple[str, str, float, float]] = [
-            *((w.well_id, "monitored_well", w.x_m, w.y_m) for w in self.context.monitored_wells),
+            *((w.well_id, "monitored_well", w.x_m, w.y_m) for w in self.context.monitored_wells if w.water_level_monitored),
             *((p.piezometer_id, "piezometer", p.x_m, p.y_m) for p in self.context.piezometers),
         ]
         self._well_trackers = {
@@ -269,14 +281,17 @@ class ExpectedHydraulicResponseEngine:
         }
         self._residual_buffers = {pt_id: CausalTimeWindowBuffer(self.rolling_window_days) for pt_id, _, _, _ in self._points}
         self._noise_estimators = {pt_id: CausalDetrendedNoiseEstimator(self.rolling_window_days) for pt_id, _, _, _ in self._points}
-        self._baseline_tracker = CausalPrePumpingBaselineTracker(
-            baseline_mode=self.context.baseline_mode,
-            initial_head_m=self.context.aquifer.initial_head_m,
-            measured_window_days=self.context.measured_baseline_window_days,
-            timestep_days=self.context.timestep_days,
-            stale_limit_days=self.stale_measurement_limit_days,
-            min_samples=2,
-        )
+        self._baseline_trackers_by_aq: dict[str, CausalPrePumpingBaselineTracker] = {
+            aq.aquifer_id: CausalPrePumpingBaselineTracker(
+                baseline_mode=self.context.baseline_mode,
+                initial_head_m=aq.initial_head_m,
+                measured_window_days=self.context.measured_baseline_window_days,
+                timestep_days=self.context.timestep_days,
+                stale_limit_days=self.stale_measurement_limit_days,
+                min_samples=2,
+            )
+            for aq in self.context.aquifer.get_solved_aquifers()
+        }
         self.reset()
 
     def reset(self) -> None:
@@ -286,7 +301,9 @@ class ExpectedHydraulicResponseEngine:
             buf.reset()
         for ne in self._noise_estimators.values():
             ne.reset()
-        self._baseline_tracker.reset([pt_id for pt_id, _, _, _ in self._points])
+        for aq_id, tracker in self._baseline_trackers_by_aq.items():
+            aq_pts = [pt_id for pt_id, _, _, _ in self._points if self._point_aquifer[pt_id] == aq_id]
+            tracker.reset(aq_pts)
         self._prev_valid_residual: dict[str, tuple[float | None, float | None]] = {
             pt_id: (None, None) for pt_id, _, _, _ in self._points
         }
@@ -306,6 +323,7 @@ class ExpectedHydraulicResponseEngine:
 
     def _resolve_baseline(
         self,
+        aq_id: str,
         pt_id: str,
         t_days: float,
         wl_st: ChannelStatus,
@@ -313,7 +331,7 @@ class ExpectedHydraulicResponseEngine:
         all_flows_confirmed_zero: bool,
         any_flow_active: bool,
     ) -> float | None:
-        val, avail, _ = self._baseline_tracker.update(
+        val, avail, _ = self._baseline_trackers_by_aq[aq_id].update(
             pt_id=pt_id,
             t_days=t_days,
             wl_status_name=wl_st.value,
@@ -361,156 +379,247 @@ class ExpectedHydraulicResponseEngine:
 
         self._last_timestamp_days = t
 
-        any_flow_conflict = False
-        worst_vol_cov: str | None = None
-        min_vol_ratio: float | None = None
-
         flow_step_states: dict[str, tuple[ChannelStatus, float | None]] = {}
+        flow_conflict_by_well: dict[str, bool] = {}
         for w_id, tracker in self._well_trackers.items():
             meas = frame.measurements.get(w_id)
             feat = features.get(w_id) if features is not None else None
             fl_st, fl_rate = _extract_flow(meas, feat)
             flow_step_states[w_id] = (fl_st, fl_rate)
             tracker.update(t, fl_st, fl_rate)
-
-            if _extract_flow_electrical_conflict(meas, feat, self.active_current_threshold_a):
-                any_flow_conflict = True
-
+            flow_conflict_by_well[w_id] = _extract_flow_electrical_conflict(
+                meas, feat, self.active_current_threshold_a
+            )
             if meas is not None and meas.registered_volume_coverage is not None:
                 self._last_vol_cov[w_id] = (meas.registered_volume_coverage, meas.registered_volume_coverage_ratio)
-            vol_cov, vol_ratio = self._last_vol_cov[w_id]
-            if vol_cov is not None:
-                if vol_cov == "unavailable" or (vol_cov == "partial" and worst_vol_cov != "unavailable"):
-                    worst_vol_cov = vol_cov
-                elif worst_vol_cov is None:
-                    worst_vol_cov = vol_cov
-            if vol_ratio is not None:
-                min_vol_ratio = vol_ratio if min_vol_ratio is None else min(min_vol_ratio, vol_ratio)
 
-        any_flow_uninit = any(tr.latched_rate is None for tr in self._well_trackers.values())
-        any_flow_unresolved = any(tr.has_unresolved_missing_flow for tr in self._well_trackers.values())
-        any_flow_gap = any(tr.unbridged_gap_occurred for tr in self._well_trackers.values())
-        any_flow_partial = any(tr.flow_history_partial for tr in self._well_trackers.values())
-        max_curr_miss = max([0.0] + [tr.current_missing_flow_duration_days for tr in self._well_trackers.values()])
-        max_cum_miss = max([0.0] + [tr.cumulative_missing_flow_duration_days for tr in self._well_trackers.values()])
-        expected_flow_valid = not any_flow_uninit and not any_flow_unresolved and not any_flow_gap
-
-        exp_dd_list: list[float] | None = None
-        exp_unc_list: list[float] | None = None
-        breakdowns = None
-        per_well_contribs: dict[str, list[float]] = {}
-
-        if expected_flow_valid and self._points:
-            obs_wells = self.get_reconstructed_well_configs()
-            pt_xs = [pt[2] for pt in self._points]
-            pt_ys = [pt[3] for pt in self._points]
-            hyd = evaluate_points_hydraulics(
-                wells=obs_wells,
-                points_x_m=pt_xs,
-                points_y_m=pt_ys,
-                time_days=t,
-                aquifer=self.context.aquifer,
-                background_trend=None,
-            )
-            exp_dd_list = [float(v) for v in hyd["total_drawdown_m"]]  # type: ignore[attr-defined]
-            per_well_contribs = {
-                w_id: [float(v) for v in arr]
-                for w_id, arr in hyd["well_contributions_m"].items()  # type: ignore[union-attr]
-            }
-            exp_unc_list, breakdowns = propagate_expected_response_uncertainty(
-                obs_wells=obs_wells,
-                points_x_m=pt_xs,
-                points_y_m=pt_ys,
-                time_days=t,
-                aquifer=self.context.aquifer,
-                expected_drawdowns_m=exp_dd_list,
-                uncertainty_config=self.uncertainty_config,
-                flow_history_partial=any_flow_partial,
-                current_missing_flow_duration_days=max_curr_miss,
-                cumulative_missing_flow_duration_days=max_cum_miss,
-                registered_volume_coverage=worst_vol_cov,
-                registered_volume_coverage_ratio=min_vol_ratio,
-                flow_electrical_conflict=any_flow_conflict,
-            )
-
-        flow_prov = [f"{w_id}:flow" for w_id in self._well_trackers]
         points_out: dict[str, PointExpectedResponseAndResidual] = {}
 
-        all_flows_confirmed_zero = (
-            all(st == ChannelStatus.VALID and rate == 0.0 for st, rate in flow_step_states.values())
-            if flow_step_states
-            else True
-        )
-        any_flow_active = any(
-            st == ChannelStatus.VALID and rate is not None and rate > 0.0
-            for st, rate in flow_step_states.values()
-        )
+        for aq_spec in self.context.aquifer.get_solved_aquifers():
+            aq_id = aq_spec.aquifer_id
+            aq_points = [pt for pt in self._points if self._point_aquifer[pt[0]] == aq_id]
+            if not aq_points:
+                continue
 
-        for idx, (pt_id, kind, _, _) in enumerate(self._points):
-            meas = frame.measurements.get(pt_id)
-            feat = features.get(pt_id) if features is not None else None
-            wl_st, obs_head, feat_detrend_noise = _extract_water_level(meas, feat)
-            detrend_noise = self._noise_estimators[pt_id].update(t, obs_head if wl_st == ChannelStatus.VALID else None)
-            if feat_detrend_noise is not None:
-                detrend_noise = feat_detrend_noise
+            aq_well_ids = [w_id for w_id, w_aq in self._well_aquifer.items() if w_aq == aq_id]
+            aq_trackers = [self._well_trackers[w_id] for w_id in aq_well_ids]
+            any_flow_conflict = any(flow_conflict_by_well[w_id] for w_id in aq_well_ids)
 
-            baseline_h = self._resolve_baseline(
-                pt_id, t, wl_st, obs_head, all_flows_confirmed_zero, any_flow_active
-            )
-            res_buf = self._residual_buffers[pt_id]
-            res_buf.prune(t)
+            worst_vol_cov: str | None = None
+            min_vol_ratio: float | None = None
+            for w_id in aq_well_ids:
+                vol_cov, vol_ratio = self._last_vol_cov[w_id]
+                if vol_cov is not None:
+                    if vol_cov == "unavailable" or (vol_cov == "partial" and worst_vol_cov != "unavailable"):
+                        worst_vol_cov = vol_cov
+                    elif worst_vol_cov is None:
+                        worst_vol_cov = vol_cov
+                if vol_ratio is not None:
+                    min_vol_ratio = vol_ratio if min_vol_ratio is None else min(min_vol_ratio, vol_ratio)
 
-            if not expected_flow_valid:
-                status = (
-                    ExpectedResponseStatus.UNAVAILABLE_FLOW_GAP
-                    if any_flow_gap
-                    else ExpectedResponseStatus.UNAVAILABLE_MISSING_FLOW
+            any_flow_uninit = any(tr.latched_rate is None for tr in aq_trackers)
+            any_flow_unresolved = any(tr.has_unresolved_missing_flow for tr in aq_trackers)
+            any_flow_gap = any(tr.unbridged_gap_occurred for tr in aq_trackers)
+            any_flow_partial = any(tr.flow_history_partial for tr in aq_trackers)
+            max_curr_miss = max([0.0] + [tr.current_missing_flow_duration_days for tr in aq_trackers])
+            max_cum_miss = max([0.0] + [tr.cumulative_missing_flow_duration_days for tr in aq_trackers])
+            expected_flow_valid = not any_flow_uninit and not any_flow_unresolved and not any_flow_gap
+
+            exp_dd_list: list[float] | None = None
+            exp_unc_list: list[float] | None = None
+            breakdowns = None
+            per_well_contribs: dict[str, list[float]] = {}
+            aq_cfg = self.context.aquifer.as_aquifer_config_for_layer(aq_id)
+
+            if expected_flow_valid:
+                obs_wells_aq = [tr.to_observable_well_config() for tr in aq_trackers]
+                pt_xs = [pt[2] for pt in aq_points]
+                pt_ys = [pt[3] for pt in aq_points]
+                hyd = evaluate_points_hydraulics(
+                    wells=obs_wells_aq,
+                    points_x_m=pt_xs,
+                    points_y_m=pt_ys,
+                    time_days=t,
+                    aquifer=aq_cfg,
+                    background_trend=None,
                 )
-                points_out[pt_id] = PointExpectedResponseAndResidual(
-                    timestamp_days=t,
-                    point_id=pt_id,
-                    point_kind=kind,  # type: ignore[arg-type]
-                    baseline_mode=self.context.baseline_mode,
-                    baseline_head_m=baseline_h,
-                    observed_head_m=obs_head,
-                    observed_drawdown_m=(baseline_h - obs_head) if (baseline_h is not None and obs_head is not None) else None,
-                    rolling_residual_mean_m=res_buf.mean(),
-                    rolling_residual_std_m=res_buf.std(),
-                    status=status,
+                exp_dd_list = [float(v) for v in hyd["total_drawdown_m"]]  # type: ignore[attr-defined]
+                per_well_contribs = {
+                    w_id: [float(v) for v in arr]
+                    for w_id, arr in hyd["well_contributions_m"].items()  # type: ignore[union-attr]
+                }
+                exp_unc_list, breakdowns = propagate_expected_response_uncertainty(
+                    obs_wells=obs_wells_aq,
+                    points_x_m=pt_xs,
+                    points_y_m=pt_ys,
+                    time_days=t,
+                    aquifer=aq_cfg,
+                    expected_drawdowns_m=exp_dd_list,
+                    uncertainty_config=self.uncertainty_config,
                     flow_history_partial=any_flow_partial,
                     current_missing_flow_duration_days=max_curr_miss,
                     cumulative_missing_flow_duration_days=max_cum_miss,
-                    flow_electrical_conflict_detected=any_flow_conflict,
-                    provenance=list(flow_prov),
-                    notes=["Expected response unavailable due to missing or unbridged monitored flow telemetry."],
+                    registered_volume_coverage=worst_vol_cov,
+                    registered_volume_coverage_ratio=min_vol_ratio,
+                    flow_electrical_conflict=any_flow_conflict,
                 )
-                continue
 
-            if baseline_h is None:
-                points_out[pt_id] = PointExpectedResponseAndResidual(
-                    timestamp_days=t,
-                    point_id=pt_id,
-                    point_kind=kind,  # type: ignore[arg-type]
-                    baseline_mode=self.context.baseline_mode,
-                    baseline_head_m=None,
-                    expected_drawdown_m=exp_dd_list[idx] if exp_dd_list is not None else None,
-                    observed_head_m=obs_head,
-                    status=ExpectedResponseStatus.UNAVAILABLE_BASELINE,
-                    expected_available=False,
-                    residual_available=False,
-                    uncertainty_available=False,
-                    notes=["Explicit measured_pre_pumping baseline head is not yet available."],
+            flow_prov = [f"{w_id}:flow" for w_id in aq_well_ids]
+            all_flows_confirmed_zero = (
+                all(flow_step_states[w_id][0] == ChannelStatus.VALID and flow_step_states[w_id][1] == 0.0 for w_id in aq_well_ids)
+                if aq_well_ids
+                else True
+            )
+            any_flow_active = any(
+                flow_step_states[w_id][0] == ChannelStatus.VALID
+                and flow_step_states[w_id][1] is not None
+                and flow_step_states[w_id][1] > 0.0  # type: ignore[operator]
+                for w_id in aq_well_ids
+            )
+            any_pumping_latched = any(tr.latched_rate is not None and tr.latched_rate > 0.0 for tr in aq_trackers)
+
+            for idx, (pt_id, kind, _, _) in enumerate(aq_points):
+                meas = frame.measurements.get(pt_id)
+                feat = features.get(pt_id) if features is not None else None
+                wl_st, obs_head, feat_detrend_noise = _extract_water_level(meas, feat)
+                detrend_noise = self._noise_estimators[pt_id].update(t, obs_head if wl_st == ChannelStatus.VALID else None)
+                if feat_detrend_noise is not None:
+                    detrend_noise = feat_detrend_noise
+
+                baseline_h = self._resolve_baseline(
+                    aq_id, pt_id, t, wl_st, obs_head, all_flows_confirmed_zero, any_flow_active
                 )
-                continue
+                res_buf = self._residual_buffers[pt_id]
+                res_buf.prune(t)
 
-            assert exp_dd_list is not None and exp_unc_list is not None and breakdowns is not None
-            exp_dd = exp_dd_list[idx]
-            exp_head = baseline_h - exp_dd
-            exp_unc = exp_unc_list[idx]
-            bd = breakdowns[idx]
-            per_well_pt = {w_id: contribs[idx] for w_id, contribs in per_well_contribs.items()}
+                if not expected_flow_valid:
+                    status = (
+                        ExpectedResponseStatus.UNAVAILABLE_FLOW_GAP
+                        if any_flow_gap
+                        else ExpectedResponseStatus.UNAVAILABLE_MISSING_FLOW
+                    )
+                    points_out[pt_id] = PointExpectedResponseAndResidual(
+                        timestamp_days=t,
+                        point_id=pt_id,
+                        point_kind=kind,  # type: ignore[arg-type]
+                        baseline_mode=self.context.baseline_mode,
+                        baseline_head_m=baseline_h,
+                        observed_head_m=obs_head,
+                        observed_drawdown_m=(baseline_h - obs_head) if (baseline_h is not None and obs_head is not None) else None,
+                        rolling_residual_mean_m=res_buf.mean(),
+                        rolling_residual_std_m=res_buf.std(),
+                        status=status,
+                        flow_history_partial=any_flow_partial,
+                        current_missing_flow_duration_days=max_curr_miss,
+                        cumulative_missing_flow_duration_days=max_cum_miss,
+                        flow_electrical_conflict_detected=any_flow_conflict,
+                        provenance=list(flow_prov),
+                        notes=["Expected response unavailable due to missing or unbridged monitored flow telemetry."],
+                    )
+                    continue
 
-            if wl_st != ChannelStatus.VALID or obs_head is None:
+                if baseline_h is None:
+                    points_out[pt_id] = PointExpectedResponseAndResidual(
+                        timestamp_days=t,
+                        point_id=pt_id,
+                        point_kind=kind,  # type: ignore[arg-type]
+                        baseline_mode=self.context.baseline_mode,
+                        baseline_head_m=None,
+                        expected_drawdown_m=exp_dd_list[idx] if exp_dd_list is not None else None,
+                        observed_head_m=obs_head,
+                        status=ExpectedResponseStatus.UNAVAILABLE_BASELINE,
+                        expected_available=False,
+                        residual_available=False,
+                        uncertainty_available=False,
+                        notes=["Explicit measured_pre_pumping baseline head is not yet available."],
+                    )
+                    continue
+
+                assert exp_dd_list is not None and exp_unc_list is not None and breakdowns is not None
+                exp_dd = exp_dd_list[idx]
+                exp_head = baseline_h - exp_dd
+                exp_unc = exp_unc_list[idx]
+                bd = breakdowns[idx]
+                per_well_pt = {w_id: contribs[idx] for w_id, contribs in per_well_contribs.items()}
+
+                if wl_st != ChannelStatus.VALID or obs_head is None:
+                    points_out[pt_id] = PointExpectedResponseAndResidual(
+                        timestamp_days=t,
+                        point_id=pt_id,
+                        point_kind=kind,  # type: ignore[arg-type]
+                        baseline_mode=self.context.baseline_mode,
+                        baseline_head_m=baseline_h,
+                        expected_drawdown_m=exp_dd,
+                        expected_head_m=exp_head,
+                        per_well_expected_drawdown_m=per_well_pt,
+                        expected_head_uncertainty_m=exp_unc,
+                        uncertainty_breakdown=bd,
+                        status=ExpectedResponseStatus.UNAVAILABLE_MISSING_HEAD,
+                        expected_available=True,
+                        residual_available=False,
+                        uncertainty_available=False,
+                        flow_history_partial=any_flow_partial,
+                        current_missing_flow_duration_days=max_curr_miss,
+                        cumulative_missing_flow_duration_days=max_cum_miss,
+                        flow_electrical_conflict_detected=any_flow_conflict,
+                        provenance=[f"baseline:{self.context.baseline_mode}", *flow_prov],
+                        notes=[f"Water-level channel unavailable ({wl_st.value}); residual withheld."],
+                    )
+                    continue
+
+                prev_wl_t = self._last_valid_wl_time[pt_id]
+                stale = prev_wl_t is not None and (t - prev_wl_t) > self.stale_measurement_limit_days + 1e-12
+                self._last_valid_wl_time[pt_id] = t
+
+                prev_h = self._frozen_last_head[pt_id]
+                if prev_h is not None and abs(obs_head - prev_h) <= 1e-9:
+                    self._frozen_repeat_count[pt_id] += 1
+                else:
+                    self._frozen_repeat_count[pt_id] = 1
+                    self._frozen_start_exp_head[pt_id] = exp_head
+                self._frozen_last_head[pt_id] = obs_head
+
+                exp_shift = abs(exp_head - (self._frozen_start_exp_head[pt_id] or exp_head)) >= 0.005
+                frozen_suspected = self._frozen_repeat_count[pt_id] >= self.frozen_repeat_threshold and (exp_shift or any_pumping_latched)
+
+                noise_est = detrend_noise if detrend_noise is not None else 0.0
+                obs_var = self.uncertainty_config.piezometer_noise_floor_std_m**2 + noise_est**2
+                if stale:
+                    obs_var += self.uncertainty_config.stale_measurement_penalty_std_m**2
+                if frozen_suspected:
+                    obs_var += self.uncertainty_config.frozen_sensor_penalty_std_m**2
+                obs_unc = math.sqrt(max(0.0, obs_var))
+                res_unc = math.hypot(exp_unc, obs_unc)
+                bd_full = bd.model_copy(update={"observed_head_std_m": obs_unc})
+
+                obs_dd = baseline_h - obs_head
+                r_head = exp_head - obs_head
+                dd_residual = obs_dd - exp_dd
+                res_buf.append(t, r_head)
+
+                prev_t_r, prev_r = self._prev_valid_residual[pt_id]
+                res_rate = time_aware_rate(prev_t_r, prev_r, t, r_head)
+                self._prev_valid_residual[pt_id] = (t, r_head)
+
+                degraded = (
+                    any_flow_partial
+                    or any_flow_conflict
+                    or worst_vol_cov in ("partial", "unavailable")
+                    or stale
+                    or frozen_suspected
+                )
+                status = ExpectedResponseStatus.PARTIAL_EVIDENCE if degraded else ExpectedResponseStatus.VALID
+
+                notes = [f"Baseline mode: {self.context.baseline_mode}", f"Aquifer: {aq_id}"]
+                if stale:
+                    notes.append("Stale water-level measurement interval detected.")
+                if frozen_suspected:
+                    notes.append("Observable constant-reading streak suspected of frozen sensor.")
+                if any_flow_conflict:
+                    notes.append("Registered flow conflicts with electrical motor current load.")
+                if any_flow_partial:
+                    notes.append("Observable flow history contains missing/bridged intervals.")
+
                 points_out[pt_id] = PointExpectedResponseAndResidual(
                     timestamp_days=t,
                     point_id=pt_id,
@@ -520,109 +629,30 @@ class ExpectedHydraulicResponseEngine:
                     expected_drawdown_m=exp_dd,
                     expected_head_m=exp_head,
                     per_well_expected_drawdown_m=per_well_pt,
+                    observed_head_m=obs_head,
+                    observed_drawdown_m=obs_dd,
+                    head_residual_m=r_head,
+                    drawdown_residual_m=dd_residual,
+                    rolling_residual_mean_m=res_buf.mean(),
+                    rolling_residual_std_m=res_buf.std(),
+                    residual_rate_m_per_day=res_rate,
                     expected_head_uncertainty_m=exp_unc,
-                    uncertainty_breakdown=bd,
-                    status=ExpectedResponseStatus.UNAVAILABLE_MISSING_HEAD,
+                    observed_head_uncertainty_m=obs_unc,
+                    residual_uncertainty_m=res_unc,
+                    uncertainty_breakdown=bd_full,
+                    status=status,
                     expected_available=True,
-                    residual_available=False,
-                    uncertainty_available=False,
+                    residual_available=True,
+                    uncertainty_available=True,
                     flow_history_partial=any_flow_partial,
                     current_missing_flow_duration_days=max_curr_miss,
                     cumulative_missing_flow_duration_days=max_cum_miss,
                     flow_electrical_conflict_detected=any_flow_conflict,
-                    provenance=[f"baseline:{self.context.baseline_mode}", *flow_prov],
-                    notes=[f"Water-level channel unavailable ({wl_st.value}); residual withheld."],
+                    observable_frozen_suspected=frozen_suspected,
+                    stale_measurement_detected=stale,
+                    provenance=[f"baseline:{self.context.baseline_mode}", *flow_prov, f"{pt_id}:water_level"],
+                    notes=notes,
                 )
-                continue
-
-            prev_wl_t = self._last_valid_wl_time[pt_id]
-            stale = prev_wl_t is not None and (t - prev_wl_t) > self.stale_measurement_limit_days + 1e-12
-            self._last_valid_wl_time[pt_id] = t
-
-            prev_h = self._frozen_last_head[pt_id]
-            if prev_h is not None and abs(obs_head - prev_h) <= 1e-9:
-                self._frozen_repeat_count[pt_id] += 1
-            else:
-                self._frozen_repeat_count[pt_id] = 1
-                self._frozen_start_exp_head[pt_id] = exp_head
-            self._frozen_last_head[pt_id] = obs_head
-
-            exp_shift = abs(exp_head - (self._frozen_start_exp_head[pt_id] or exp_head)) >= 0.005
-            any_pumping_latched = any(tr.latched_rate is not None and tr.latched_rate > 0.0 for tr in self._well_trackers.values())
-            frozen_suspected = self._frozen_repeat_count[pt_id] >= self.frozen_repeat_threshold and (exp_shift or any_pumping_latched)
-
-            # Strictly detrended sensor noise variance (never raw drawdown trend variance)
-            noise_est = detrend_noise if detrend_noise is not None else 0.0
-            obs_var = self.uncertainty_config.piezometer_noise_floor_std_m**2 + noise_est**2
-            if stale:
-                obs_var += self.uncertainty_config.stale_measurement_penalty_std_m**2
-            if frozen_suspected:
-                obs_var += self.uncertainty_config.frozen_sensor_penalty_std_m**2
-            obs_unc = math.sqrt(max(0.0, obs_var))
-            res_unc = math.hypot(exp_unc, obs_unc)
-            bd_full = bd.model_copy(update={"observed_head_std_m": obs_unc})
-
-            obs_dd = baseline_h - obs_head
-            r_head = exp_head - obs_head
-            dd_residual = obs_dd - exp_dd
-            res_buf.append(t, r_head)
-
-            prev_t_r, prev_r = self._prev_valid_residual[pt_id]
-            res_rate = time_aware_rate(prev_t_r, prev_r, t, r_head)
-            self._prev_valid_residual[pt_id] = (t, r_head)
-
-            degraded = (
-                any_flow_partial
-                or any_flow_conflict
-                or worst_vol_cov in ("partial", "unavailable")
-                or stale
-                or frozen_suspected
-            )
-            status = ExpectedResponseStatus.PARTIAL_EVIDENCE if degraded else ExpectedResponseStatus.VALID
-
-            notes = [f"Baseline mode: {self.context.baseline_mode}"]
-            if stale:
-                notes.append("Stale water-level measurement interval detected.")
-            if frozen_suspected:
-                notes.append("Observable constant-reading streak suspected of frozen sensor.")
-            if any_flow_conflict:
-                notes.append("Registered flow conflicts with electrical motor current load.")
-            if any_flow_partial:
-                notes.append("Observable flow history contains missing/bridged intervals.")
-
-            points_out[pt_id] = PointExpectedResponseAndResidual(
-                timestamp_days=t,
-                point_id=pt_id,
-                point_kind=kind,  # type: ignore[arg-type]
-                baseline_mode=self.context.baseline_mode,
-                baseline_head_m=baseline_h,
-                expected_drawdown_m=exp_dd,
-                expected_head_m=exp_head,
-                per_well_expected_drawdown_m=per_well_pt,
-                observed_head_m=obs_head,
-                observed_drawdown_m=obs_dd,
-                head_residual_m=r_head,
-                drawdown_residual_m=dd_residual,
-                rolling_residual_mean_m=res_buf.mean(),
-                rolling_residual_std_m=res_buf.std(),
-                residual_rate_m_per_day=res_rate,
-                expected_head_uncertainty_m=exp_unc,
-                observed_head_uncertainty_m=obs_unc,
-                residual_uncertainty_m=res_unc,
-                uncertainty_breakdown=bd_full,
-                status=status,
-                expected_available=True,
-                residual_available=True,
-                uncertainty_available=True,
-                flow_history_partial=any_flow_partial,
-                current_missing_flow_duration_days=max_curr_miss,
-                cumulative_missing_flow_duration_days=max_cum_miss,
-                flow_electrical_conflict_detected=any_flow_conflict,
-                observable_frozen_suspected=frozen_suspected,
-                stale_measurement_detected=stale,
-                provenance=[f"baseline:{self.context.baseline_mode}", *flow_prov, f"{pt_id}:water_level"],
-                notes=notes,
-            )
 
         out = HydraulicResidualFrame(timestamp_days=t, step_index=frame.step_index, points=points_out)
         self._last_frame = out.model_copy(deep=True)

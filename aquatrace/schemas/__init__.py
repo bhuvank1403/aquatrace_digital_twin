@@ -1,7 +1,15 @@
 """Re-exported Pydantic v2 data contracts for AquaTrace Digital Twin."""
 
-from aquatrace.schemas.aquifer import AquiferConfig, GridConfig, PrescribedBackgroundTrend
+from aquatrace.schemas.aquifer import (
+    AquiferConfig,
+    AquiferLayerSpec,
+    GeologicalStratumSpec,
+    GridConfig,
+    PrescribedBackgroundTrend,
+)
 from aquatrace.schemas.detection import (
+    AquiferEventStatusSnapshot,
+    AquiferMultiPiezometerResponse,
     BorewellFingerprint,
     DetectionEvidence,
     DetectionOutput,
@@ -10,9 +18,15 @@ from aquatrace.schemas.detection import (
     ExpectedResponseUncertaintyConfig,
     HydraulicResidualFrame,
     MethodComparisonScores,
+    OperationalEventReport,
+    OperationalEventSegment,
+    PiezometerFingerprintAssessment,
     PointExpectedResponseAndResidual,
+    PumpingTransitionMarker,
     RecoveryAssessment,
     RecoveryPhase,
+    SegmentedEventState,
+    SpatialConsistencyKind,
     UncertaintyBreakdown,
 )
 from aquatrace.schemas.ground_truth import GroundTruthSnapshot, HydraulicFieldSnapshot
@@ -38,6 +52,9 @@ from aquatrace.schemas.wells import PiezometerConfig, PumpingStepEvent, VirtualS
 
 __all__ = [
     "AquiferConfig",
+    "AquiferEventStatusSnapshot",
+    "AquiferLayerSpec",
+    "AquiferMultiPiezometerResponse",
     "BaselineMode",
     "BorewellFingerprint",
     "CausalFeatureSet",
@@ -49,6 +66,7 @@ __all__ = [
     "ExpectedResponseStatus",
     "ExpectedResponseUncertaintyConfig",
     "FeatureCoverageMetadata",
+    "GeologicalStratumSpec",
     "GridConfig",
     "GroundTruthSnapshot",
     "HydraulicFieldSnapshot",
@@ -58,15 +76,21 @@ __all__ = [
     "ObservablePiezometerView",
     "ObservableSimulationContext",
     "ObservableWellView",
+    "OperationalEventReport",
+    "OperationalEventSegment",
     "PiezometerConfig",
+    "PiezometerFingerprintAssessment",
     "PointExpectedResponseAndResidual",
     "PrescribedBackgroundTrend",
     "PumpingStepEvent",
+    "PumpingTransitionMarker",
     "RecoveryAssessment",
     "RecoveryPhase",
+    "SegmentedEventState",
     "SensorQualityFlag",
     "SimulationConfig",
     "SimulationGroundTruthLabels",
+    "SpatialConsistencyKind",
     "SyntheticElectricalTelemetry",
     "TelemetryFrame",
     "UncertaintyBreakdown",

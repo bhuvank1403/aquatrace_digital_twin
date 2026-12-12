@@ -58,7 +58,7 @@ class HybridAnomalyDetector:
 
     def reset(self) -> None:
         pt_ids = [
-            *(w.well_id for w in self.context.monitored_wells),
+            *(w.well_id for w in self.context.monitored_wells if w.water_level_monitored),
             *(p.piezometer_id for p in self.context.piezometers),
         ]
         self._exceed_count: dict[str, int] = {p: 0 for p in pt_ids}

@@ -101,8 +101,8 @@ def test_virtual_sensors_reproducibility_independent_validity_and_fault_isolatio
 
 def test_clock_lifecycle_and_all_scenario_configs_load(tmp_path: Path) -> None:
     ids = list_scenarios()
-    assert {"S01", "S02", "S04", "S06"}.issubset(set(ids))
-    assert len(ids) == 12
+    assert {"S01", "S02", "S04", "S06", "S13", "S14"}.issubset(set(ids))
+    assert len(ids) >= 12
 
     sim = SimulationSession(load_scenario("S01"))
     assert sim.clock.state == ClockState.CREATED

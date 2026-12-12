@@ -90,16 +90,20 @@ class RecoveryMonitor:
         if pt_coords is not None and exp_dd is not None and exp_dd >= self.min_cessation_dd_m:
             px, py = pt_coords
             grid_dt = np.linspace(0.0, forecast_horizon_days, 25, dtype=np.float64)
-            aq = self.context.aquifer
+            pt_aq_id = self._lookup_aquifer_id(pt_id)
+            aq = self.context.aquifer.as_aquifer_config_for_layer(pt_aq_id)
+            default_aq = self.context.aquifer.default_aquifer_id
+            well_aq_map = {w.well_id: (w.aquifer_layer_id or default_aq) for w in self.context.monitored_wells}
+            aq_wells = [w for w in reconstructed_wells if well_aq_map.get(w.well_id, default_aq) == pt_aq_id]
             aq_fast = aq.model_copy(update={"transmissivity_m2_per_day": aq.transmissivity_m2_per_day * 1.15, "storativity": aq.storativity * 0.85})
             aq_slow = aq.model_copy(update={"transmissivity_m2_per_day": max(1e-6, aq.transmissivity_m2_per_day * 0.85), "storativity": min(0.999, aq.storativity * 1.15)})
 
             dd0 = exp_dd
             for dt_f in grid_dt:
                 tf = t + float(dt_f)
-                s_nom = float(evaluate_points_hydraulics(reconstructed_wells, [px], [py], tf, aq)["total_drawdown_m"][0])  # type: ignore[index]
-                s_lo = float(evaluate_points_hydraulics(reconstructed_wells, [px], [py], tf, aq_fast)["total_drawdown_m"][0])  # type: ignore[index]
-                s_hi = float(evaluate_points_hydraulics(reconstructed_wells, [px], [py], tf, aq_slow)["total_drawdown_m"][0])  # type: ignore[index]
+                s_nom = float(evaluate_points_hydraulics(aq_wells, [px], [py], tf, aq)["total_drawdown_m"][0])  # type: ignore[index]
+                s_lo = float(evaluate_points_hydraulics(aq_wells, [px], [py], tf, aq_fast)["total_drawdown_m"][0])  # type: ignore[index]
+                s_hi = float(evaluate_points_hydraulics(aq_wells, [px], [py], tf, aq_slow)["total_drawdown_m"][0])  # type: ignore[index]
                 f_times.append(round(tf, 6))
                 f_exp.append(s_nom)
                 f_low.append(min(s_nom, s_lo, s_hi))
@@ -137,6 +141,16 @@ class RecoveryMonitor:
             forecast_lower_drawdown_m=f_low,
             forecast_upper_drawdown_m=f_hi,
         )
+
+    def _lookup_aquifer_id(self, point_id: str) -> str:
+        default_aq = self.context.aquifer.default_aquifer_id
+        for w in self.context.monitored_wells:
+            if w.well_id == point_id:
+                return w.aquifer_layer_id or default_aq
+        for p in self.context.piezometers:
+            if p.piezometer_id == point_id:
+                return p.aquifer_layer_id or default_aq
+        return default_aq
 
     def _lookup_coords(self, point_id: str) -> tuple[float, float] | None:
         for w in self.context.monitored_wells:

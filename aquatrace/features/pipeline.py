@@ -40,12 +40,22 @@ class CausalFeaturePipeline:
         # Ensure causal rolling buffers span >= 4 simulation steps so coarse timesteps never starve estimators
         self.rolling_window_days = max(float(rolling_window_days), 4.0 * float(context.timestep_days))
 
+        default_aq = self.context.aquifer.default_aquifer_id
+        self._point_aquifer: dict[str, str] = {
+            **{w.well_id: w.aquifer_layer_id or default_aq for w in self.context.monitored_wells},
+            **{p.piezometer_id: p.aquifer_layer_id or default_aq for p in self.context.piezometers},
+        }
+        self._hyd_point_ids: set[str] = {
+            *(w.well_id for w in self.context.monitored_wells if w.water_level_monitored),
+            *(p.piezometer_id for p in self.context.piezometers),
+        }
         self._points: list[tuple[str, str]] = [
             *((w.well_id, "monitored_well") for w in self.context.monitored_wells),
             *((p.piezometer_id, "piezometer") for p in self.context.piezometers),
         ]
         self._hyd_extractors = {
-            pt_id: HydraulicFeatureExtractor(pt_id, self.rolling_window_days) for pt_id, _ in self._points
+            pt_id: HydraulicFeatureExtractor(pt_id, self.rolling_window_days)
+            for pt_id in self._hyd_point_ids
         }
         self._pump_extractors = {
             w.well_id: PumpingFeatureExtractor(w.well_id, self.rolling_window_days)
@@ -55,17 +65,21 @@ class CausalFeaturePipeline:
             pt_id: RecoveryFeatureExtractor(
                 pt_id, cessation_head_freshness_days=max(0.05, 3.0 * context.timestep_days)
             )
-            for pt_id, _ in self._points
+            for pt_id in self._hyd_point_ids
         }
         max_pz_int = max([context.timestep_days] + [pz.sampling_interval_days for pz in context.piezometers])
-        self._baseline_tracker = CausalPrePumpingBaselineTracker(
-            baseline_mode=self.context.baseline_mode,
-            initial_head_m=self.context.aquifer.initial_head_m,
-            measured_window_days=self.context.measured_baseline_window_days,
-            timestep_days=self.context.timestep_days,
-            stale_limit_days=2.25 * float(max_pz_int),
-            min_samples=2,
-        )
+        stale_limit = 2.25 * float(max_pz_int)
+        self._baseline_trackers_by_aq: dict[str, CausalPrePumpingBaselineTracker] = {
+            aq.aquifer_id: CausalPrePumpingBaselineTracker(
+                baseline_mode=self.context.baseline_mode,
+                initial_head_m=aq.initial_head_m,
+                measured_window_days=self.context.measured_baseline_window_days,
+                timestep_days=self.context.timestep_days,
+                stale_limit_days=stale_limit,
+                min_samples=2,
+            )
+            for aq in self.context.aquifer.get_solved_aquifers()
+        }
         self.reset()
 
     def reset(self) -> None:
@@ -77,12 +91,15 @@ class CausalFeaturePipeline:
             ex.reset()
         self._last_timestamp: float | None = None
         self._last_outputs: dict[str, CausalFeatureSet] | None = None
-        self._baseline_tracker.reset([pt_id for pt_id, _ in self._points])
-        self._last_valid_wl_time: dict[str, float | None] = {pt_id: None for pt_id, _ in self._points}
-        self._wl_missing_start: dict[str, float | None] = {pt_id: None for pt_id, _ in self._points}
+        for aq_id, tracker in self._baseline_trackers_by_aq.items():
+            aq_pts = [pt_id for pt_id in self._hyd_point_ids if self._point_aquifer[pt_id] == aq_id]
+            tracker.reset(aq_pts)
+        self._last_valid_wl_time: dict[str, float | None] = {pt_id: None for pt_id in self._hyd_point_ids}
+        self._wl_missing_start: dict[str, float | None] = {pt_id: None for pt_id in self._hyd_point_ids}
 
     def _resolve_baseline(
         self,
+        aq_id: str,
         pt_id: str,
         t_days: float,
         wl_status: ChannelStatus,
@@ -90,7 +107,7 @@ class CausalFeaturePipeline:
         all_flows_confirmed_zero: bool,
         any_flow_active: bool,
     ) -> tuple[float | None, bool, str]:
-        return self._baseline_tracker.update(
+        return self._baseline_trackers_by_aq[aq_id].update(
             pt_id=pt_id,
             t_days=t_days,
             wl_status_name=wl_status.value,
@@ -112,30 +129,41 @@ class CausalFeaturePipeline:
 
         self._last_timestamp = t
 
-        well_flows: dict[str, tuple[ChannelStatus, float | None]] = {}
+        well_flows_by_aq: dict[str, dict[str, tuple[ChannelStatus, float | None]]] = {
+            aq.aquifer_id: {} for aq in self.context.aquifer.get_solved_aquifers()
+        }
         pump_results: dict[str, tuple[dict[str, float | None], dict[str, bool], dict[str, list[str]]]] = {}
         for w in self.context.monitored_wells:
+            w_aq = self._point_aquifer[w.well_id]
             meas = frame.measurements.get(w.well_id)
             if meas is None:
-                well_flows[w.well_id] = (ChannelStatus.NOT_SAMPLED, None)
+                well_flows_by_aq.setdefault(w_aq, {})[w.well_id] = (ChannelStatus.NOT_SAMPLED, None)
             else:
-                well_flows[w.well_id] = (meas.channel_validity.flow, meas.registered_pumping_rate_m3_per_day)
+                well_flows_by_aq.setdefault(w_aq, {})[w.well_id] = (
+                    meas.channel_validity.flow,
+                    meas.registered_pumping_rate_m3_per_day,
+                )
             pump_results[w.well_id] = self._pump_extractors[w.well_id].update(t, meas)
 
-        all_flows_confirmed_zero = (
-            all(st == ChannelStatus.VALID and rate == 0.0 for st, rate in well_flows.values())
-            if well_flows
-            else True
-        )
-        any_flow_active = any(
-            st == ChannelStatus.VALID and rate is not None and rate > 0.0 for st, rate in well_flows.values()
-        )
+        all_zeros_by_aq: dict[str, bool] = {}
+        any_active_by_aq: dict[str, bool] = {}
+        for aq_id, wf_map in well_flows_by_aq.items():
+            all_zeros_by_aq[aq_id] = (
+                all(st == ChannelStatus.VALID and rate == 0.0 for st, rate in wf_map.values())
+                if wf_map
+                else True
+            )
+            any_active_by_aq[aq_id] = any(
+                st == ChannelStatus.VALID and rate is not None and rate > 0.0 for st, rate in wf_map.values()
+            )
 
         out: dict[str, CausalFeatureSet] = {}
         for pt_id, pt_kind in self._points:
+            aq_id = self._point_aquifer[pt_id]
             meas = frame.measurements.get(pt_id)
+            wl_monitored = pt_id in self._hyd_point_ids
             if meas is None:
-                wl_st = ChannelStatus.NOT_SAMPLED
+                wl_st = ChannelStatus.NOT_SAMPLED if wl_monitored else ChannelStatus.NOT_APPLICABLE
                 fl_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
                 cur_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
                 volt_st = ChannelStatus.NOT_SAMPLED if pt_kind == "monitored_well" else ChannelStatus.NOT_APPLICABLE
@@ -145,40 +173,59 @@ class CausalFeaturePipeline:
                 fl_st = meas.channel_validity.flow
                 cur_st = meas.channel_validity.current
                 volt_st = meas.channel_validity.voltage
-                head_m = meas.measured_head_m if wl_st == ChannelStatus.VALID else None
+                head_m = meas.measured_head_m if (wl_monitored and wl_st == ChannelStatus.VALID) else None
 
-            if wl_st == ChannelStatus.VALID:
-                freshness = (
-                    max(0.0, t - self._last_valid_wl_time[pt_id])
-                    if self._last_valid_wl_time[pt_id] is not None
-                    else 0.0
-                )
-                self._last_valid_wl_time[pt_id] = t
-                self._wl_missing_start[pt_id] = None
+            if not wl_monitored:
+                merged_f: dict[str, float | None] = {}
+                merged_v: dict[str, bool] = {}
+                merged_p: dict[str, list[str]] = {}
+                freshness: float | None = None
                 miss_dur = 0.0
+                win_n = 0
+                base_h: float | None = None
+                base_ok = False
+                base_note = "Water-level channel not monitored on pumping well (flow/electrical only)."
             else:
-                freshness = (
-                    max(0.0, t - self._last_valid_wl_time[pt_id])
-                    if self._last_valid_wl_time[pt_id] is not None
-                    else None
-                )
-                if wl_st == ChannelStatus.MISSING and self._wl_missing_start[pt_id] is None:
-                    self._wl_missing_start[pt_id] = t
-                miss_dur = (
-                    max(0.0, t - self._wl_missing_start[pt_id])
-                    if self._wl_missing_start[pt_id] is not None
-                    else 0.0
-                )
+                if wl_st == ChannelStatus.VALID:
+                    freshness = (
+                        max(0.0, t - self._last_valid_wl_time[pt_id])
+                        if self._last_valid_wl_time[pt_id] is not None
+                        else 0.0
+                    )
+                    self._last_valid_wl_time[pt_id] = t
+                    self._wl_missing_start[pt_id] = None
+                    miss_dur = 0.0
+                else:
+                    freshness = (
+                        max(0.0, t - self._last_valid_wl_time[pt_id])
+                        if self._last_valid_wl_time[pt_id] is not None
+                        else None
+                    )
+                    if wl_st == ChannelStatus.MISSING and self._wl_missing_start[pt_id] is None:
+                        self._wl_missing_start[pt_id] = t
+                    miss_dur = (
+                        max(0.0, t - self._wl_missing_start[pt_id])
+                        if self._wl_missing_start[pt_id] is not None
+                        else 0.0
+                    )
 
-            base_h, base_ok, base_note = self._resolve_baseline(
-                pt_id, t, wl_st, head_m, all_flows_confirmed_zero, any_flow_active
-            )
-            h_f, h_v, h_p, win_n = self._hyd_extractors[pt_id].update(t, wl_st, head_m, base_h)
-            r_f, r_v, r_p = self._rec_extractors[pt_id].update(t, well_flows, wl_st, head_m, base_h)
+                base_h, base_ok, base_note = self._resolve_baseline(
+                    aq_id,
+                    pt_id,
+                    t,
+                    wl_st,
+                    head_m,
+                    all_zeros_by_aq.get(aq_id, True),
+                    any_active_by_aq.get(aq_id, False),
+                )
+                h_f, h_v, h_p, win_n = self._hyd_extractors[pt_id].update(t, wl_st, head_m, base_h)
+                r_f, r_v, r_p = self._rec_extractors[pt_id].update(
+                    t, well_flows_by_aq.get(aq_id, {}), wl_st, head_m, base_h
+                )
+                merged_f = {**h_f, **r_f}
+                merged_v = {**h_v, **r_v}
+                merged_p = {**h_p, **r_p}
 
-            merged_f = {**h_f, **r_f}
-            merged_v = {**h_v, **r_v}
-            merged_p = {**h_p, **r_p}
             if pt_kind == "monitored_well" and pt_id in pump_results:
                 pf, pv, pp = pump_results[pt_id]
                 merged_f.update(pf)

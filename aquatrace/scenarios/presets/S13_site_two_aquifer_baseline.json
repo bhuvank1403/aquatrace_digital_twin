@@ -1,0 +1,165 @@
+{
+  "scenario_id": "S13",
+  "name": "S13 — Site Two-Aquifer Registered Interference Baseline",
+  "description": "4-borewell, 2-aquifer, 3-piezometer site: Borewells A & B active in Deep Confined Aquifer monitored by PZ-1 & PZ-3; Borewell D active in Shallow Confined Aquifer monitored by PZ-2; hidden Borewell C idle.",
+  "random_seed": 113,
+  "duration_days": 2.0,
+  "timestep_days": 0.003472222222222222,
+  "aquifer": {
+    "transmissivity_m2_per_day": 120.0,
+    "storativity": 0.0002,
+    "initial_head_m": 42.0,
+    "thickness_m": 25.0,
+    "ground_surface_elevation_m": 50.0,
+    "default_aquifer_id": "aq_deep_confined",
+    "geological_strata": [
+      {
+        "stratum_id": "stratum_surficial_cap",
+        "name": "Surficial Clay / Overburden Aquitard",
+        "top_depth_m": 0.0,
+        "bottom_depth_m": 12.0,
+        "material_label": "Illustrative Confining Overburden (Not Hydraulically Solved)"
+      },
+      {
+        "stratum_id": "stratum_middle_aquitard",
+        "name": "Middle Impermeable Shale Aquitard",
+        "top_depth_m": 24.0,
+        "bottom_depth_m": 32.0,
+        "material_label": "Illustrative Impermeable Aquitard (Zero Vertical Leakage Solved)"
+      },
+      {
+        "stratum_id": "stratum_bedrock_base",
+        "name": "Impermeable Basement Bedrock",
+        "top_depth_m": 57.0,
+        "bottom_depth_m": 65.0,
+        "material_label": "Illustrative Basement Bedrock (Not Hydraulically Solved)"
+      }
+    ],
+    "solved_aquifers": [
+      {
+        "aquifer_id": "aq_shallow_confined",
+        "name": "Upper Confined Sand Aquifer",
+        "top_depth_m": 12.0,
+        "bottom_depth_m": 24.0,
+        "transmissivity_m2_per_day": 65.0,
+        "storativity": 0.00035,
+        "initial_head_m": 46.5
+      },
+      {
+        "aquifer_id": "aq_deep_confined",
+        "name": "Main Deep Confined Aquifer",
+        "top_depth_m": 32.0,
+        "bottom_depth_m": 57.0,
+        "transmissivity_m2_per_day": 120.0,
+        "storativity": 0.0002,
+        "initial_head_m": 42.0
+      }
+    ]
+  },
+  "grid": { "x_min_m": -120.0, "x_max_m": 120.0, "y_min_m": -120.0, "y_max_m": 120.0, "nx": 49, "ny": 49 },
+  "background_trend": { "mode": "none" },
+  "wells": [
+    {
+      "well_id": "borewell_a",
+      "label": "Borewell A (Registered Deep)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": -50.0,
+      "y_m": -20.0,
+      "aquifer_layer_id": "aq_deep_confined",
+      "screen_top_depth_m": 35.0,
+      "screen_bottom_depth_m": 54.0,
+      "water_level_monitored": false,
+      "schedule": [
+        { "time_days": 0.1, "rate_m3_per_day": 180.0 },
+        { "time_days": 1.2, "rate_m3_per_day": 0.0 }
+      ],
+      "flow_sensor": { "noise_std": 0.5, "precision_decimals": 2, "zero_cutoff": 2.0 }
+    },
+    {
+      "well_id": "borewell_b",
+      "label": "Borewell B (Registered Deep)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": -15.0,
+      "y_m": 45.0,
+      "aquifer_layer_id": "aq_deep_confined",
+      "screen_top_depth_m": 36.0,
+      "screen_bottom_depth_m": 55.0,
+      "water_level_monitored": false,
+      "schedule": [
+        { "time_days": 0.35, "rate_m3_per_day": 140.0 },
+        { "time_days": 1.2, "rate_m3_per_day": 0.0 }
+      ],
+      "flow_sensor": { "noise_std": 0.5, "precision_decimals": 2, "zero_cutoff": 2.0 }
+    },
+    {
+      "well_id": "borewell_c",
+      "label": "Borewell C (Unregistered Deep — Hidden)",
+      "role": "unmonitored",
+      "monitored": false,
+      "x_m": 55.0,
+      "y_m": 15.0,
+      "aquifer_layer_id": "aq_deep_confined",
+      "screen_top_depth_m": 34.0,
+      "screen_bottom_depth_m": 52.0,
+      "water_level_monitored": false,
+      "schedule": []
+    },
+    {
+      "well_id": "borewell_d",
+      "label": "Borewell D (Registered Shallow)",
+      "role": "registered",
+      "monitored": true,
+      "x_m": 15.0,
+      "y_m": -55.0,
+      "aquifer_layer_id": "aq_shallow_confined",
+      "screen_top_depth_m": 14.0,
+      "screen_bottom_depth_m": 22.0,
+      "water_level_monitored": false,
+      "schedule": [
+        { "time_days": 0.2, "rate_m3_per_day": 90.0 }
+      ],
+      "flow_sensor": { "noise_std": 0.4, "precision_decimals": 2, "zero_cutoff": 2.0 }
+    }
+  ],
+  "piezometers": [
+    {
+      "piezometer_id": "pz_1",
+      "label": "PZ-1 (West Deep)",
+      "x_m": -25.0,
+      "y_m": 5.0,
+      "observation_depth_m": 43.0,
+      "aquifer_layer_id": "aq_deep_confined",
+      "screen_top_depth_m": 40.0,
+      "screen_bottom_depth_m": 46.0,
+      "faults": { "noise_std": 0.005, "precision_decimals": 3 }
+    },
+    {
+      "piezometer_id": "pz_2",
+      "label": "PZ-2 (South-Central Shallow)",
+      "x_m": 5.0,
+      "y_m": -15.0,
+      "observation_depth_m": 18.0,
+      "aquifer_layer_id": "aq_shallow_confined",
+      "screen_top_depth_m": 16.0,
+      "screen_bottom_depth_m": 20.0,
+      "faults": { "noise_std": 0.005, "precision_decimals": 3 }
+    },
+    {
+      "piezometer_id": "pz_3",
+      "label": "PZ-3 (East Deep)",
+      "x_m": 40.0,
+      "y_m": 5.0,
+      "observation_depth_m": 43.0,
+      "aquifer_layer_id": "aq_deep_confined",
+      "screen_top_depth_m": 40.0,
+      "screen_bottom_depth_m": 46.0,
+      "faults": { "noise_std": 0.005, "precision_decimals": 3 }
+    }
+  ],
+  "ground_truth_labels": {
+    "has_unregistered_extraction": false,
+    "expected_behavior": "Registered multi-well drawdown and recovery in Deep Confined Aquifer (PZ-1, PZ-3) independent from Shallow Confined Aquifer (Borewell D -> PZ-2); NORMAL / RECOVERING across all piezometers."
+  }
+}

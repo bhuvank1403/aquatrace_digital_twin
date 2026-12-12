@@ -60,6 +60,47 @@ class SimulationConfig(BaseModel):
             raise ValueError("Piezometer IDs must be unique within a scenario.")
         if set(w_ids) & set(p_ids):
             raise ValueError("Well IDs and Piezometer IDs must not collide.")
+
+        solved_map = {aq.aquifer_id: aq for aq in self.aquifer.get_solved_aquifers()}
+        default_aq = self.aquifer.default_aquifer_id
+
+        for w in self.wells:
+            w_aq = w.aquifer_layer_id or default_aq
+            if w_aq not in solved_map:
+                raise ValueError(
+                    f"Well '{w.well_id}' references unknown aquifer_layer_id '{w_aq}'; "
+                    f"available solved aquifers: {sorted(solved_map)}"
+                )
+            if w.screen_top_depth_m is not None and w.screen_bottom_depth_m is not None:
+                aq_spec = solved_map[w_aq]
+                if (
+                    w.screen_top_depth_m < aq_spec.top_depth_m - 1e-9
+                    or w.screen_bottom_depth_m > aq_spec.bottom_depth_m + 1e-9
+                ):
+                    raise ValueError(
+                        f"Well '{w.well_id}' screen interval [{w.screen_top_depth_m}, {w.screen_bottom_depth_m}] m "
+                        f"falls outside assigned aquifer '{w_aq}' depth interval "
+                        f"[{aq_spec.top_depth_m}, {aq_spec.bottom_depth_m}] m."
+                    )
+
+        for pz in self.piezometers:
+            p_aq = pz.aquifer_layer_id or default_aq
+            if p_aq not in solved_map:
+                raise ValueError(
+                    f"Piezometer '{pz.piezometer_id}' references unknown aquifer_layer_id '{p_aq}'; "
+                    f"available solved aquifers: {sorted(solved_map)}"
+                )
+            if pz.screen_top_depth_m is not None and pz.screen_bottom_depth_m is not None:
+                aq_spec = solved_map[p_aq]
+                if (
+                    pz.screen_top_depth_m < aq_spec.top_depth_m - 1e-9
+                    or pz.screen_bottom_depth_m > aq_spec.bottom_depth_m + 1e-9
+                ):
+                    raise ValueError(
+                        f"Piezometer '{pz.piezometer_id}' screen interval [{pz.screen_top_depth_m}, {pz.screen_bottom_depth_m}] m "
+                        f"falls outside assigned aquifer '{p_aq}' depth interval "
+                        f"[{aq_spec.top_depth_m}, {aq_spec.bottom_depth_m}] m."
+                    )
         return self
 
 
@@ -74,6 +115,10 @@ class ObservableWellView(BaseModel):
     y_m: float
     effective_radius_m: float = Field(..., gt=0.0)
     reference_elevation_m: float
+    aquifer_layer_id: str = "aq_primary"
+    screen_top_depth_m: float | None = None
+    screen_bottom_depth_m: float | None = None
+    water_level_monitored: bool = True
     flow_sampling_interval_days: float | None = None
 
 
@@ -88,6 +133,9 @@ class ObservablePiezometerView(BaseModel):
     y_m: float
     observation_depth_m: float
     reference_elevation_m: float
+    aquifer_layer_id: str = "aq_primary"
+    screen_top_depth_m: float | None = None
+    screen_bottom_depth_m: float | None = None
     sampling_interval_days: float
 
 

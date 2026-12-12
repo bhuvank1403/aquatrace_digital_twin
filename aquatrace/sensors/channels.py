@@ -95,18 +95,24 @@ class MonitoredWellSensorSuite:
         true_head_m: float,
         true_rate_m3_per_day: float,
     ) -> tuple[ObservableMeasurement, dict[str, list[str]]]:
-        obs_head, wl_status, wl_faults = self.water_level.sample(time_days, true_head_m)
+        if self.config.water_level_monitored:
+            obs_head, wl_status, wl_faults = self.water_level.sample(time_days, true_head_m)
+            depth_m = (
+                round(self.config.reference_elevation_m - obs_head, 6)
+                if (wl_status == ChannelStatus.VALID and obs_head is not None)
+                else None
+            )
+        else:
+            obs_head = None
+            wl_status = ChannelStatus.NOT_APPLICABLE
+            wl_faults = []
+            depth_m = None
+
         obs_flow, fl_status, fl_faults = self.flow.sample(time_days, true_rate_m3_per_day)
 
         true_cur, true_volt = synthetic_electrical_truth(true_rate_m3_per_day)
         obs_cur, cur_status, cur_faults = self.current.sample(time_days, true_cur)
         obs_volt, volt_status, volt_faults = self.voltage.sample(time_days, true_volt)
-
-        depth_m = (
-            round(self.config.reference_elevation_m - obs_head, 6)
-            if (wl_status == ChannelStatus.VALID and obs_head is not None)
-            else None
-        )
 
         pump_power_kw: float | None = None
         if (
@@ -124,9 +130,10 @@ class MonitoredWellSensorSuite:
             pump_obs = "UNKNOWN"
 
         q_flags: list[SensorQualityFlag] = []
-        if wl_status == ChannelStatus.VALID and fl_status == ChannelStatus.VALID:
+        active_statuses = ([wl_status] if self.config.water_level_monitored else []) + [fl_status]
+        if all(st == ChannelStatus.VALID for st in active_statuses):
             q_flags.append(SensorQualityFlag.VALID)
-        elif wl_status == ChannelStatus.MISSING or fl_status == ChannelStatus.MISSING:
+        elif any(st == ChannelStatus.MISSING for st in active_statuses):
             q_flags.append(SensorQualityFlag.MISSING)
         else:
             q_flags.append(SensorQualityFlag.PARTIAL)

@@ -76,6 +76,17 @@ class WellConfig(BaseModel):
     y_m: float
     effective_radius_m: float = Field(default=0.15, gt=0.0)
     reference_elevation_m: float = 50.0
+    aquifer_layer_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Assigned solved confined aquifer layer ID (None resolves to aquifer.default_aquifer_id).",
+    )
+    screen_top_depth_m: float | None = Field(default=None, ge=0.0)
+    screen_bottom_depth_m: float | None = Field(default=None, gt=0.0)
+    water_level_monitored: bool = Field(
+        default=True,
+        description="Whether this pumping borewell independently monitors groundwater head (False -> NOT_APPLICABLE).",
+    )
     schedule: list[PumpingStepEvent] = Field(default_factory=list)
     water_level_sensor: VirtualSensorConfig = Field(
         default_factory=lambda: VirtualSensorConfig(noise_std=0.005, precision_decimals=3)
@@ -94,6 +105,13 @@ class WellConfig(BaseModel):
     def _validate_well(self) -> WellConfig:
         if not (math.isfinite(self.x_m) and math.isfinite(self.y_m) and math.isfinite(self.reference_elevation_m)):
             raise ValueError("Well coordinates and reference_elevation_m must be finite.")
+        if (self.screen_top_depth_m is None) != (self.screen_bottom_depth_m is None):
+            raise ValueError(f"Well '{self.well_id}' must specify both screen_top_depth_m and screen_bottom_depth_m.")
+        if self.screen_top_depth_m is not None and self.screen_bottom_depth_m is not None:
+            if not (math.isfinite(self.screen_top_depth_m) and math.isfinite(self.screen_bottom_depth_m)):
+                raise ValueError(f"Well '{self.well_id}' screen depths must be finite.")
+            if self.screen_bottom_depth_m <= self.screen_top_depth_m:
+                raise ValueError(f"Well '{self.well_id}' screen_bottom_depth_m must exceed screen_top_depth_m.")
         prev_t = -math.inf
         for ev in self.schedule:
             if ev.time_days < prev_t:
@@ -113,6 +131,13 @@ class PiezometerConfig(BaseModel):
     y_m: float
     observation_depth_m: float = Field(default=35.0, ge=0.0)
     reference_elevation_m: float = 50.0
+    aquifer_layer_id: str | None = Field(
+        default=None,
+        min_length=1,
+        description="Assigned solved confined aquifer layer ID (None resolves to aquifer.default_aquifer_id).",
+    )
+    screen_top_depth_m: float | None = Field(default=None, ge=0.0)
+    screen_bottom_depth_m: float | None = Field(default=None, gt=0.0)
     sampling_interval_days: float | None = Field(default=None, gt=0.0)
     faults: VirtualSensorConfig = Field(
         default_factory=lambda: VirtualSensorConfig(noise_std=0.005, precision_decimals=3)
@@ -125,4 +150,20 @@ class PiezometerConfig(BaseModel):
             for v in (self.x_m, self.y_m, self.observation_depth_m, self.reference_elevation_m)
         ):
             raise ValueError("Piezometer spatial fields must be finite.")
+        if (self.screen_top_depth_m is None) != (self.screen_bottom_depth_m is None):
+            raise ValueError(
+                f"Piezometer '{self.piezometer_id}' must specify both screen_top_depth_m and screen_bottom_depth_m."
+            )
+        if self.screen_top_depth_m is not None and self.screen_bottom_depth_m is not None:
+            if not (math.isfinite(self.screen_top_depth_m) and math.isfinite(self.screen_bottom_depth_m)):
+                raise ValueError(f"Piezometer '{self.piezometer_id}' screen depths must be finite.")
+            if self.screen_bottom_depth_m <= self.screen_top_depth_m:
+                raise ValueError(
+                    f"Piezometer '{self.piezometer_id}' screen_bottom_depth_m must exceed screen_top_depth_m."
+                )
+            if not (self.screen_top_depth_m - 1e-9 <= self.observation_depth_m <= self.screen_bottom_depth_m + 1e-9):
+                raise ValueError(
+                    f"Piezometer '{self.piezometer_id}' observation_depth_m ({self.observation_depth_m}) "
+                    f"must lie within screen interval [{self.screen_top_depth_m}, {self.screen_bottom_depth_m}]."
+                )
         return self
