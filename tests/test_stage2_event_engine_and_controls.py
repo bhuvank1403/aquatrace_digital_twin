@@ -255,7 +255,7 @@ def test_15_operational_report_excludes_all_layer_a_truth_and_rejects_layer_a_in
     assert report.aquifer_id == "aq_deep_confined"
     assert set(report.affected_piezometers) == {"pz_1", "pz_3"}
     assert "pz_2" not in report.expected_hydraulic_response
-    assert all(w["well_id"] in ("borewell_a", "borewell_b") for w in report.registered_pump_activity)
+    assert all(w.well_id in ("borewell_a", "borewell_b") for w in report.registered_pump_activity)
 
     json_txt = export_operational_event_json(report).decode("utf-8")
     md_txt = export_operational_event_markdown(report).decode("utf-8")

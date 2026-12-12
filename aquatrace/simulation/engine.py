@@ -86,15 +86,29 @@ class SimulationSession:
     def get_observable_context(self) -> ObservableSimulationContext:
         return build_observable_context(self._active_config)
 
+    def get_earliest_effective_command_time_days(self) -> float:
+        """Earliest timestamp at which a runtime pump command can take effect without rewriting emitted samples."""
+        if self.clock.current_step_index < 0:
+            return 0.0
+        if not self.clock.has_next():
+            raise ValueError("Simulation clock has completed; no future simulation steps remain.")
+        return float(
+            min(
+                self.clock.duration_days,
+                round((self.clock.current_step_index + 1) * self.clock.timestep_days, 12),
+            )
+        )
+
     def update_well_rate(
         self,
         well_id: str,
         new_rate_m3_per_day: float,
         override_future_events: bool = False,
     ) -> PumpingStepEvent:
-        """Append a live pumping-rate change event starting strictly at/after current simulation time."""
-        if new_rate_m3_per_day < 0.0:
-            raise ValueError("new_rate_m3_per_day must be >= 0.")
+        """Schedule a live pumping-rate change taking effect at the earliest un-emitted step."""
+        rate = float(new_rate_m3_per_day)
+        if not math.isfinite(rate) or rate < 0.0:
+            raise ValueError("new_rate_m3_per_day must be finite and >= 0.")
 
         target_well: WellConfig | None = None
         for w in self._active_config.wells:
@@ -104,16 +118,16 @@ class SimulationSession:
         if target_well is None:
             raise KeyError(f"Unknown well_id: {well_id!r}")
 
-        t_now = max(0.0, self.clock.current_time_days)
-        future_events = [ev for ev in target_well.schedule if ev.time_days > t_now + 1e-12]
+        t_eff = self.get_earliest_effective_command_time_days()
+        future_events = [ev for ev in target_well.schedule if ev.time_days >= t_eff - 1e-12]
         if future_events and not override_future_events:
             raise ValueError(
-                f"Well '{well_id}' already has scheduled future events after t={t_now:.4f} d; "
+                f"Well '{well_id}' already has scheduled future events at/after t_eff={t_eff:.4f} d; "
                 "pass override_future_events=True to replace future schedule entries."
             )
 
-        target_well.schedule = [ev for ev in target_well.schedule if ev.time_days <= t_now - 1e-12]
-        new_event = PumpingStepEvent(time_days=t_now, rate_m3_per_day=float(new_rate_m3_per_day))
+        target_well.schedule = [ev for ev in target_well.schedule if ev.time_days < t_eff - 1e-12]
+        new_event = PumpingStepEvent(time_days=t_eff, rate_m3_per_day=rate)
         target_well.schedule.append(new_event)
         return new_event
 
@@ -123,7 +137,7 @@ class SimulationSession:
         future_events: list[PumpingStepEvent],
         replace_future: bool = True,
     ) -> list[PumpingStepEvent]:
-        """Set or append validated future pumping schedule events at >= current simulation time."""
+        """Replace or append validated future pumping schedule events strictly after emitted samples."""
         target_well: WellConfig | None = None
         for w in self._active_config.wells:
             if w.well_id == well_id:
@@ -132,23 +146,32 @@ class SimulationSession:
         if target_well is None:
             raise KeyError(f"Unknown well_id: {well_id!r}")
 
+        step_emitted = self.clock.current_step_index >= 0
         t_now = max(0.0, self.clock.current_time_days)
         sorted_future = sorted(future_events, key=lambda e: float(e.time_days))
         for ev in sorted_future:
-            if ev.time_days < t_now - 1e-12:
-                raise ValueError(
-                    f"Runtime schedule events must satisfy time_days >= t_now ({t_now:.6f} d), got {ev.time_days!r}."
-                )
-        base_past = [
-            ev
-            for ev in target_well.schedule
-            if ev.time_days < (t_now - 1e-12 if replace_future else math.inf)
-        ]
-        if not replace_future:
-            conflict = [ev for ev in base_past if ev.time_days > t_now + 1e-12]
-            if conflict and sorted_future:
-                raise ValueError("Existing future events present; pass replace_future=True to overwrite.")
-        merged = sorted([*base_past, *[ev.model_copy(deep=True) for ev in sorted_future]], key=lambda e: e.time_days)
+            if step_emitted:
+                if ev.time_days <= t_now + 1e-12:
+                    raise ValueError(
+                        f"Telemetry at t_now={t_now:.6f} d has already been emitted; "
+                        f"future events must satisfy time_days > {t_now:.6f} d, got {ev.time_days!r}."
+                    )
+            elif ev.time_days < -1e-12:
+                raise ValueError(f"Runtime schedule events must satisfy time_days >= 0.0, got {ev.time_days!r}.")
+
+        if replace_future:
+            base_past = (
+                [ev for ev in target_well.schedule if ev.time_days <= t_now + 1e-12]
+                if step_emitted
+                else []
+            )
+        else:
+            base_past = list(target_well.schedule)
+
+        merged = sorted(
+            [*base_past, *[ev.model_copy(deep=True) for ev in sorted_future]],
+            key=lambda e: e.time_days,
+        )
         dedup: list[PumpingStepEvent] = []
         for ev in merged:
             if dedup and abs(dedup[-1].time_days - ev.time_days) <= 1e-12:

@@ -171,10 +171,23 @@ class MultiPiezometerFingerprintAssessor:
                 for p in pz_ids
             )
 
+            has_contradictory_neg = (
+                len(valid_pzs) >= 2
+                and bool(affected_pzs)
+                and any(z <= -2.5 and r <= -0.10 for z, r in zip(valid_z_scores, valid_residuals))
+            )
+
             consistency: SpatialConsistencyKind
             if not valid_pzs:
                 consistency = "FAULT_DOMINATED" if (any_explicit_wl_fault or any_flow_fault or faulted_pzs) else "INSUFFICIENT_COVERAGE"
                 interp = f"No valid piezometer residual coverage currently available in aquifer '{aq_id}'."
+            elif has_contradictory_neg:
+                consistency = "CONTRADICTORY_MULTI_PZ_RESPONSE"
+                interp = (
+                    f"Contradictory multi-piezometer residuals in '{aq_id}' "
+                    f"(positive excess at {', '.join(affected_pzs)} alongside strong negative residual "
+                    f"{min(valid_residuals):+.3f} m); inconsistent with a single homogeneous drawdown stress."
+                )
             elif len(affected_pzs) >= 2:
                 spread = max(valid_residuals) - min(valid_residuals)
                 sig_floor = max(0.05, 1.5 * max(valid_sigmas))

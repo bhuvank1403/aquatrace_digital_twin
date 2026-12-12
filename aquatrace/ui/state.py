@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 from typing import Literal
+from uuid import uuid4
+
+import pandas as pd
 
 from aquatrace.detection.event_segmenter import OperationalEventSegmenter
 from aquatrace.detection.expected_response import ExpectedHydraulicResponseEngine
@@ -18,8 +21,17 @@ from aquatrace.detection.ml_models import (
 )
 from aquatrace.detection.multi_pz_fingerprint import MultiPiezometerFingerprintAssessor
 from aquatrace.detection.recovery_monitor import RecoveryMonitor
-from aquatrace.evaluation.exporter import build_operational_event_report
-from aquatrace.evaluation.metrics import benchmark_methods_dataframe, evaluate_detection_run
+from aquatrace.evaluation.exporter import (
+    build_operational_event_report,
+    export_operational_event_csv,
+    export_operational_event_json,
+    export_operational_event_markdown,
+)
+from aquatrace.evaluation.metrics import (
+    benchmark_methods_dataframe,
+    build_timeseries_dataframe,
+    evaluate_detection_run,
+)
 from aquatrace.features.pipeline import CausalFeaturePipeline
 from aquatrace.scenarios.loader import load_scenario
 from aquatrace.schemas.detection import (
@@ -70,7 +82,7 @@ class DigitalTwinController:
     multi_pz_frames: list[dict[str, AquiferMultiPiezometerResponse]] = field(default_factory=list)
     event_snapshots: list[dict[str, AquiferEventStatusSnapshot]] = field(default_factory=list)
     reconstructed_well_history: list[list[WellConfig]] = field(default_factory=list)
-    operational_field_cache: dict[int, HydraulicFieldSnapshot] = field(default_factory=dict)
+    operational_field_cache: dict[tuple[int, str], HydraulicFieldSnapshot] = field(default_factory=dict)
 
     selected_point_id: str = field(init=False)
     is_paused: bool = False
@@ -78,6 +90,12 @@ class DigitalTwinController:
     _ml_trained_for_signature: tuple | None = field(default=None, init=False)
     _ui_pump_overrides: dict[str, dict[str, object]] = field(default_factory=dict, init=False)
     _last_nonzero_pump_rate: dict[str, float] = field(default_factory=dict, init=False)
+    session_uid: str = field(default_factory=lambda: uuid4().hex, init=False)
+    history_revision: int = field(default=0, init=False)
+    _observable_df_cache: dict[tuple[str, int, str], pd.DataFrame] = field(default_factory=dict, init=False)
+    _report_export_cache: dict[tuple[str, int, str], tuple[OperationalEventReport, bytes, bytes, bytes]] = field(
+        default_factory=dict, init=False
+    )
 
     def __post_init__(self) -> None:
         self._init_run(self.config, fit_ml=False)
@@ -251,6 +269,9 @@ class DigitalTwinController:
 
     def load_new_config(self, config: SimulationConfig, fit_ml: bool = True) -> None:
         self._init_run(config, fit_ml=fit_ml)
+        self.history_revision += 1
+        self._observable_df_cache.clear()
+        self._report_export_cache.clear()
 
     def reset(self) -> None:
         """Reset simulation, clock, sensors, and all Layer C/D causal state deterministically."""
@@ -269,9 +290,16 @@ class DigitalTwinController:
         self.event_snapshots.clear()
         self.reconstructed_well_history.clear()
         self.operational_field_cache.clear()
+        self._observable_df_cache.clear()
+        self._report_export_cache.clear()
+        self.history_revision += 1
         self._ui_pump_overrides.clear()
         self._last_nonzero_pump_rate = {w.well_id: 150.0 for w in self.observable_context.monitored_wells}
         self.is_paused = False
+
+    def get_earliest_effective_command_time_days(self) -> float:
+        """Earliest timestamp at which an interactive pump command takes effect without rewriting emitted samples."""
+        return self.session.get_earliest_effective_command_time_days()
 
     def set_well_pump_state(
         self,
@@ -288,19 +316,26 @@ class DigitalTwinController:
                 f"Well '{well_id}' is not an operational monitored well; hidden wells cannot be controlled operationally."
             )
         if rate_m3_per_day is not None:
-            if not math.isfinite(float(rate_m3_per_day)) or float(rate_m3_per_day) < 0.0 or float(rate_m3_per_day) > max_rate_m3_per_day:
+            r_val = float(rate_m3_per_day)
+            if not math.isfinite(r_val) or r_val < 0.0 or r_val > max_rate_m3_per_day:
                 raise ValueError(
                     f"rate_m3_per_day must be finite and in [0.0, {max_rate_m3_per_day}], got {rate_m3_per_day!r}."
                 )
 
         if is_on:
-            target_rate = (
-                float(rate_m3_per_day)
-                if (rate_m3_per_day is not None and float(rate_m3_per_day) > 0.0)
-                else float(self._last_nonzero_pump_rate.get(well_id, 150.0))
-            )
+            if rate_m3_per_day is not None:
+                if float(rate_m3_per_day) <= 0.0:
+                    raise ValueError(
+                        "Explicit zero rate_m3_per_day=0.0 is incompatible with is_on=True; "
+                        "pass is_on=False to stop pumping or omit rate_m3_per_day to resume previous nonzero rate."
+                    )
+                target_rate = float(rate_m3_per_day)
+            else:
+                target_rate = float(self._last_nonzero_pump_rate.get(well_id, 150.0))
             self._last_nonzero_pump_rate[well_id] = target_rate
         else:
+            if rate_m3_per_day is not None and float(rate_m3_per_day) > 0.0:
+                raise ValueError("Positive rate_m3_per_day cannot be supplied with is_on=False.")
             target_rate = 0.0
 
         ev = self.session.update_well_rate(
@@ -319,16 +354,17 @@ class DigitalTwinController:
         self,
         well_id: str,
         future_events: list[PumpingStepEvent],
+        replace_future: bool = True,
         max_rate_m3_per_day: float = 5000.0,
     ) -> list[PumpingStepEvent]:
-        """Apply validated future runtime pumping schedule events for a registered monitored well."""
+        """Apply (replace or append) validated future runtime pumping schedule events for a monitored well."""
         monitored_ids = {w.well_id for w in self.observable_context.monitored_wells}
         if well_id not in monitored_ids:
             raise ValueError(f"Well '{well_id}' is not an operational monitored well.")
         for ev in future_events:
             if not math.isfinite(ev.rate_m3_per_day) or ev.rate_m3_per_day < 0.0 or ev.rate_m3_per_day > max_rate_m3_per_day:
                 raise ValueError(f"Invalid schedule rate {ev.rate_m3_per_day!r}; allowed [0, {max_rate_m3_per_day}].")
-        updated = self.session.schedule_future_well_events(well_id, future_events, replace_future=True)
+        updated = self.session.schedule_future_well_events(well_id, future_events, replace_future=replace_future)
         for ev in updated:
             if ev.rate_m3_per_day > 0.0:
                 self._last_nonzero_pump_rate[well_id] = float(ev.rate_m3_per_day)
@@ -347,10 +383,57 @@ class DigitalTwinController:
             raise ValueError(f"Well '{well_id}' is monitored; use set_well_pump_state() instead.")
         if not math.isfinite(rate_m3_per_day) or rate_m3_per_day < 0.0:
             raise ValueError("Hidden sandbox well rate must be finite and >= 0.")
+        if is_on and rate_m3_per_day <= 0.0:
+            raise ValueError("Explicit zero rate_m3_per_day=0.0 is incompatible with is_on=True.")
         target = float(rate_m3_per_day) if is_on else 0.0
         return self.session.update_well_rate(
             well_id, target, override_future_events=override_future_events
         )
+
+    def get_registered_well_schedule(self, well_id: str) -> list[PumpingStepEvent]:
+        """Return runtime pumping schedule for a registered monitored well (rejects hidden wells)."""
+        monitored_ids = {w.well_id for w in self.observable_context.monitored_wells}
+        if well_id not in monitored_ids:
+            raise ValueError(f"Well '{well_id}' is not an operational monitored well.")
+        for w in self.session.config.wells:
+            if w.well_id == well_id:
+                return [ev.model_copy(deep=True) for ev in w.schedule]
+        return []
+
+    def get_sandbox_hidden_well_states(self) -> list[dict[str, object]]:
+        """Layer E sandbox-only inspection of configured hidden wells (never for operational views)."""
+        preset_map = {w.well_id: w for w in self.config.wells if w.role != "registered"}
+        runtime_map = {w.well_id: w for w in self.session.config.wells if w.role != "registered"}
+        gt_hist = self.session.get_ground_truth_history()
+        latest_gt = gt_hist[-1] if gt_hist else None
+        t_now = self.session.clock.current_time_days
+        out: list[dict[str, object]] = []
+        for w_id, rw in runtime_map.items():
+            pw = preset_map.get(w_id)
+            active_rate = 0.0
+            for ev in rw.schedule:
+                if ev.time_days <= t_now + 1e-12:
+                    active_rate = float(ev.rate_m3_per_day)
+            gt_rate = latest_gt.actual_well_rates_m3_per_day.get(w_id) if latest_gt is not None else None
+            gt_vol = latest_gt.actual_cumulative_volumes_m3.get(w_id) if latest_gt is not None else None
+            out.append(
+                {
+                    "well_id": w_id,
+                    "label": rw.label,
+                    "aquifer_layer_id": rw.aquifer_layer_id,
+                    "x_m": rw.x_m,
+                    "y_m": rw.y_m,
+                    "screen_top_depth_m": rw.screen_top_depth_m,
+                    "screen_bottom_depth_m": rw.screen_bottom_depth_m,
+                    "effective_rate_m3_per_day": active_rate,
+                    "is_active_effective": active_rate > 0.0,
+                    "latest_gt_rate_m3_per_day": gt_rate,
+                    "latest_gt_volume_m3": gt_vol,
+                    "preset_schedule": [ev.model_copy(deep=True) for ev in (pw.schedule if pw else [])],
+                    "runtime_schedule": [ev.model_copy(deep=True) for ev in rw.schedule],
+                }
+            )
+        return out
 
     def get_registered_pump_states(self) -> list[dict[str, object]]:
         """Return UI-synchronized operational status per registered monitored borewell (no Layer A)."""
@@ -359,12 +442,18 @@ class DigitalTwinController:
         for w in self.observable_context.monitored_wells:
             meas = latest_tf.measurements.get(w.well_id) if latest_tf is not None else None
             override = self._ui_pump_overrides.get(w.well_id)
+            flow_valid = meas is not None and meas.channel_validity.flow == ChannelStatus.VALID
             obs_rate = (
                 meas.registered_pumping_rate_m3_per_day
-                if (meas is not None and meas.channel_validity.flow == ChannelStatus.VALID)
+                if (flow_valid and meas is not None)
                 else None
             )
-            obs_on = (obs_rate > 0.0) if obs_rate is not None else None
+            obs_vol = (
+                meas.registered_cumulative_volume_m3
+                if (meas is not None and meas.registered_cumulative_volume_m3 is not None)
+                else None
+            )
+            obs_on = (obs_rate > 0.5) if obs_rate is not None else None
             ui_is_on = (
                 bool(override["is_on"])
                 if override is not None
@@ -375,15 +464,40 @@ class DigitalTwinController:
                 if override is not None
                 else (float(obs_rate) if obs_rate is not None else 0.0)
             )
+            applied_at = float(override["applied_at_sim_time_days"]) if override is not None else None
+            cmd_pending = bool(
+                override is not None
+                and (
+                    latest_tf is None
+                    or latest_tf.timestamp_days < float(override["applied_at_sim_time_days"]) - 1e-12
+                )
+            )
+            if cmd_pending:
+                op_status = "PENDING_COMMAND"
+            elif latest_tf is None:
+                op_status = "UNINITIALIZED"
+            elif not flow_valid or obs_rate is None:
+                op_status = "UNAVAILABLE_TELEMETRY"
+            elif obs_on:
+                op_status = "CONFIRMED_PUMPING"
+            else:
+                op_status = "CONFIRMED_INACTIVE"
+
             out.append(
                 {
                     "well_id": w.well_id,
                     "label": w.label,
                     "aquifer_layer_id": w.aquifer_layer_id,
+                    "screen_top_depth_m": w.screen_top_depth_m,
+                    "screen_bottom_depth_m": w.screen_bottom_depth_m,
                     "water_level_monitored": w.water_level_monitored,
                     "is_on": ui_is_on,
                     "target_rate_m3_per_day": target_rate,
+                    "applied_at_sim_time_days": applied_at,
+                    "command_pending": cmd_pending,
+                    "operational_status": op_status,
                     "latest_measured_flow_m3_per_day": obs_rate,
+                    "registered_cumulative_volume_m3": obs_vol,
                     "flow_status": meas.channel_validity.flow.value if meas is not None else "UNINITIALIZED",
                     "power_kw": meas.electrical_telemetry.pump_power_kw if (meas and meas.electrical_telemetry) else None,
                 }
@@ -400,7 +514,7 @@ class DigitalTwinController:
         for w_id in list(self._ui_pump_overrides):
             meas = tf.measurements.get(w_id)
             ov = self._ui_pump_overrides[w_id]
-            if tf.timestamp_days > float(ov["applied_at_sim_time_days"]) + 1e-12 and meas is not None:
+            if tf.timestamp_days >= float(ov["applied_at_sim_time_days"]) - 1e-12 and meas is not None:
                 if meas.channel_validity.flow == ChannelStatus.VALID and meas.registered_pumping_rate_m3_per_day is not None:
                     self._ui_pump_overrides[w_id]["is_on"] = meas.registered_pumping_rate_m3_per_day > 0.5
 
@@ -445,6 +559,7 @@ class DigitalTwinController:
             self.multi_pz_frames.pop(0)
             self.event_snapshots.pop(0)
             self.reconstructed_well_history.pop(0)
+        self.history_revision += 1
         return True
 
     def finalize_events(self) -> list[OperationalEventSegment]:
@@ -454,6 +569,48 @@ class DigitalTwinController:
         self, aquifer_id: str | None = None, include_milestones: bool = True
     ) -> list[OperationalEventSegment]:
         return self.event_segmenter.get_events(aquifer_id=aquifer_id, include_milestones=include_milestones)
+
+    def get_observable_timeseries_df(self, point_id: str | None = None) -> pd.DataFrame:
+        """Read-through controller-local cache of observable-only timeseries DataFrame (returns deep copy)."""
+        if not self.telemetry_frames:
+            return pd.DataFrame()
+        pt = point_id or self.selected_point_id
+        cache_key = (self.session_uid, self.history_revision, pt)
+        if cache_key not in self._observable_df_cache:
+            if len(self._observable_df_cache) >= 24:
+                self._observable_df_cache.clear()
+            self._observable_df_cache[cache_key] = build_timeseries_dataframe(
+                point_id=pt,
+                telemetry_frames=self.telemetry_frames,
+                residual_frames=self.residual_frames,
+                detections=[d[pt] for d in self.detection_frames if pt in d],
+                ground_truth=None,
+            )
+        return self._observable_df_cache[cache_key].copy(deep=True)
+
+    def get_cached_operational_report_and_exports(
+        self, event_id: str
+    ) -> tuple[OperationalEventReport, bytes, bytes, bytes]:
+        """Passive read-through cache for OperationalEventReport + JSON/Markdown/CSV export bytes."""
+        cache_key = (self.session_uid, self.history_revision, event_id)
+        if cache_key not in self._report_export_cache:
+            target = next((e for e in self.event_segmenter.get_events() if e.event_id == event_id), None)
+            if target is None:
+                raise KeyError(f"Unknown operational event_id: {event_id!r}")
+            report = self.generate_operational_event_report(event_id)
+            json_bytes = export_operational_event_json(report)
+            md_bytes = export_operational_event_markdown(report)
+            csv_bytes = export_operational_event_csv(
+                target,
+                self.observable_context,
+                self.telemetry_frames,
+                self.residual_frames,
+                self.detection_frames,
+            )
+            if len(self._report_export_cache) >= 24:
+                self._report_export_cache.clear()
+            self._report_export_cache[cache_key] = (report, json_bytes, md_bytes, csv_bytes)
+        return self._report_export_cache[cache_key]
 
     def generate_operational_event_report(self, event_id: str) -> OperationalEventReport:
         """Build strictly observable OperationalEventReport for `event_id` (zero Layer A truth)."""
@@ -491,8 +648,9 @@ class DigitalTwinController:
         self,
         step_index: int,
         mode: Literal["operational", "simulation_truth"],
+        aquifer_id: str | None = None,
     ) -> HydraulicFieldSnapshot | None:
-        """Return 3D field for the requested mode.
+        """Return 3D field for the requested mode and aquifer.
 
         Operational Mode computes expected potentiometric field solely from monitored reconstructed flow.
         Simulation Truth Mode returns privileged Layer A HydraulicFieldSnapshot (for inspection tab only).
@@ -500,11 +658,13 @@ class DigitalTwinController:
         if not self.telemetry_frames:
             return None
 
+        target_aq = aquifer_id or self.observable_context.aquifer.default_aquifer_id
         if mode == "simulation_truth":
-            return self.session.get_hydraulic_field(step_index)
+            return self.session.get_hydraulic_field(step_index, aquifer_id=target_aq)
 
-        if step_index in self.operational_field_cache:
-            return self.operational_field_cache[step_index]
+        cache_key = (step_index, target_aq)
+        if cache_key in self.operational_field_cache:
+            return self.operational_field_cache[cache_key]
 
         for idx, tf in enumerate(self.telemetry_frames):
             if tf.step_index == step_index:
@@ -513,10 +673,11 @@ class DigitalTwinController:
                     self.reconstructed_well_history[idx],
                     tf.timestamp_days,
                     tf.step_index,
+                    aquifer_id=target_aq,
                 )
-                if len(self.operational_field_cache) > 64:
+                if len(self.operational_field_cache) > 128:
                     self.operational_field_cache.clear()
-                self.operational_field_cache[step_index] = op_field
+                self.operational_field_cache[cache_key] = op_field
                 return op_field
         return None
 

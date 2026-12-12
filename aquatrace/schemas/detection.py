@@ -2,10 +2,32 @@
 
 from __future__ import annotations
 
+import math
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_FORBIDDEN_IDENTIFIER_TOKENS = (
+    "gt_",
+    "true_heads",
+    "actual_well_rates",
+    "injected_sensor_faults",
+    "hidden_well_ids",
+    "ground_truth_labels",
+)
+
+
+def _validate_observable_identifier(value: str, field_name: str) -> None:
+    low = value.lower()
+    for tok in _FORBIDDEN_IDENTIFIER_TOKENS:
+        if tok in low:
+            raise ValueError(f"Forbidden Layer A token {tok!r} in operational field '{field_name}'.")
+
+
+def _validate_finite_opt(value: float | None, field_name: str) -> None:
+    if value is not None and not math.isfinite(float(value)):
+        raise ValueError(f"Field '{field_name}' must be finite, got {value!r}.")
 
 
 class ExpectedResponseStatus(str, Enum):
@@ -271,10 +293,130 @@ SpatialConsistencyKind = Literal[
     "CONSISTENT_WITH_REGISTERED",
     "COHERENT_MULTI_PZ_EXCESS",
     "SINGLE_PZ_ISOLATED_ANOMALY",
+    "CONTRADICTORY_MULTI_PZ_RESPONSE",
     "SPATIALLY_UNIFORM_OFFSET",
     "INSUFFICIENT_COVERAGE",
     "FAULT_DOMINATED",
 ]
+
+EventResolutionStatus = Literal[
+    "ACTIVE",
+    "RESOLVED_RECOVERED",
+    "RESOLVED_OBSERVATIONALLY",
+    "CLOSED_SUPERSEDED",
+    "INTERRUPTED_BY_PUMP_RESTART",
+    "TRUNCATED_AT_SIMULATION_END",
+    "MILESTONE",
+]
+
+EventRecoveryStatus = Literal[
+    "NOT_STARTED",
+    "NOT_APPLICABLE",
+    "ONGOING",
+    "CONFIRMED_RECOVERED",
+    "UNRESOLVED_AT_SIMULATION_END",
+    "INTERRUPTED",
+]
+
+CauseAttributionKind = Literal[
+    "UNDETERMINED",
+    "REGISTERED_OPERATIONS",
+    "SENSOR_OR_TELEMETRY_ISSUE",
+]
+
+DEFAULT_EVIDENCE_SCOPE_NOTE = (
+    "Hydraulic evidence level reflects residual discrepancy magnitude and spatial corroboration "
+    "against an idealized confined-aquifer model; it is NOT a calibrated probability of illegal "
+    "extraction and does not uniquely attribute a hidden source."
+)
+
+
+class RegisteredPumpActivitySummary(BaseModel):
+    """Strictly typed observable summary for one registered monitored well in an event window."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    well_id: str = Field(..., min_length=1)
+    label: str = Field(..., min_length=1)
+    aquifer_layer_id: str | None = None
+    water_level_monitored: bool
+    start_rate_m3_per_day: float | None = Field(default=None, ge=0.0)
+    end_rate_m3_per_day: float | None = Field(default=None, ge=0.0)
+    max_rate_m3_per_day: float | None = Field(default=None, ge=0.0)
+    registered_volume_delta_m3: float | None = Field(default=None, ge=0.0)
+    coverage_status: Literal["complete", "partial", "unavailable"] = "unavailable"
+
+    @model_validator(mode="after")
+    def _validate_activity(self) -> RegisteredPumpActivitySummary:
+        _validate_observable_identifier(self.well_id, "registered_pump_activity.well_id")
+        _validate_observable_identifier(self.label, "registered_pump_activity.label")
+        if self.aquifer_layer_id is not None:
+            _validate_observable_identifier(self.aquifer_layer_id, "registered_pump_activity.aquifer_layer_id")
+        for attr in (
+            "start_rate_m3_per_day",
+            "end_rate_m3_per_day",
+            "max_rate_m3_per_day",
+            "registered_volume_delta_m3",
+        ):
+            _validate_finite_opt(getattr(self, attr), attr)
+        return self
+
+
+class PiezometerExpectedResponseSummary(BaseModel):
+    """Strictly typed expected hydraulic response summary for one piezometer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    baseline_head_m: float | None = None
+    expected_head_m: float | None = None
+    expected_drawdown_m: float | None = None
+
+    @model_validator(mode="after")
+    def _check_finite(self) -> PiezometerExpectedResponseSummary:
+        for attr in ("baseline_head_m", "expected_head_m", "expected_drawdown_m"):
+            _validate_finite_opt(getattr(self, attr), attr)
+        return self
+
+
+class PiezometerObservedResponseSummary(BaseModel):
+    """Strictly typed observed hydraulic response summary for one piezometer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    observed_head_m: float | None = None
+    observed_drawdown_m: float | None = None
+
+    @model_validator(mode="after")
+    def _check_finite(self) -> PiezometerObservedResponseSummary:
+        for attr in ("observed_head_m", "observed_drawdown_m"):
+            _validate_finite_opt(getattr(self, attr), attr)
+        return self
+
+
+class PiezometerResidualUncertaintySummary(BaseModel):
+    """Strictly typed residual and uncertainty summary for one piezometer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    head_residual_m: float | None = None
+    residual_uncertainty_m: float | None = Field(default=None, ge=0.0)
+    physics_z_score: float | None = None
+    expected_head_uncertainty_m: float | None = Field(default=None, ge=0.0)
+    observed_head_uncertainty_m: float | None = Field(default=None, ge=0.0)
+    robust_stat_z_score: float | None = None
+
+    @model_validator(mode="after")
+    def _check_finite(self) -> PiezometerResidualUncertaintySummary:
+        for attr in (
+            "head_residual_m",
+            "residual_uncertainty_m",
+            "physics_z_score",
+            "expected_head_uncertainty_m",
+            "observed_head_uncertainty_m",
+            "robust_stat_z_score",
+        ):
+            _validate_finite_opt(getattr(self, attr), attr)
+        return self
 
 
 class AquiferMultiPiezometerResponse(BaseModel):
@@ -322,7 +464,10 @@ class OperationalEventSegment(BaseModel):
         "INTERRUPTED",
         "SIMULATION_END",
         "MILESTONE",
+        "RESOLVED_OBSERVATIONALLY",
     ] = "ACTIVE"
+    resolution_status: EventResolutionStatus = "ACTIVE"
+    recovery_status: EventRecoveryStatus = "NOT_APPLICABLE"
     incomplete_recovery: bool = False
     active_registered_wells: list[str] = Field(default_factory=list)
     registered_rates_m3_per_day: dict[str, float | None] = Field(default_factory=dict)
@@ -330,17 +475,50 @@ class OperationalEventSegment(BaseModel):
     affected_piezometers: list[str] = Field(default_factory=list)
     unaffected_piezometers: list[str] = Field(default_factory=list)
     faulted_or_missing_piezometers: list[str] = Field(default_factory=list)
-    peak_residual_m: float | None = None
-    peak_z_score: float | None = None
+    peak_residual_m: float | None = Field(
+        default=None,
+        description="Maximum-magnitude residual sample in this event (compat alias for max_positive_residual_m).",
+    )
+    peak_z_score: float | None = Field(
+        default=None,
+        description="Normalized residual z-score at the peak_residual_m sample (see max_z_score for overall max z).",
+    )
     uncertainty_at_peak_m: float | None = None
     peak_step_index: int | None = None
     peak_timestamp_days: float | None = None
+    max_positive_residual_m: float | None = None
+    max_residual_piezometer_id: str | None = None
+    max_residual_step_index: int | None = None
+    max_residual_timestamp_days: float | None = None
+    uncertainty_at_max_residual_m: float | None = None
+    z_score_at_max_residual: float | None = None
+    max_z_score: float | None = None
+    max_z_piezometer_id: str | None = None
+    max_z_step_index: int | None = None
+    max_z_timestamp_days: float | None = None
+    residual_at_max_z_m: float | None = None
+    uncertainty_at_max_z_m: float | None = None
     sensor_quality_status: str = "VALID"
     evidence_level: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"] = "MODERATE"
+    hydraulic_discrepancy_strength: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"] = "MODERATE"
+    cause_attribution: CauseAttributionKind = "UNDETERMINED"
+    evidence_scope_note: str = DEFAULT_EVIDENCE_SCOPE_NOTE
     spatial_consistency: SpatialConsistencyKind = "INSUFFICIENT_COVERAGE"
     explanation: str = ""
     limitations: list[str] = Field(default_factory=list)
     alternative_explanations: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_segment(self) -> OperationalEventSegment:
+        for attr, val in (("event_id", self.event_id), ("aquifer_id", self.aquifer_id)):
+            _validate_observable_identifier(val, attr)
+        for pz in (*self.affected_piezometers, *self.unaffected_piezometers, *self.faulted_or_missing_piezometers):
+            _validate_observable_identifier(pz, "piezometer_id")
+        for w in self.active_registered_wells:
+            _validate_observable_identifier(w, "active_registered_wells")
+        if self.end_time_days < self.start_time_days:
+            raise ValueError("end_time_days must be >= start_time_days.")
+        return self
 
 
 class AquiferEventStatusSnapshot(BaseModel):
@@ -361,28 +539,43 @@ class OperationalEventReport(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    report_id: str
-    event_id: str
-    scenario_id: str
+    report_id: str = Field(..., min_length=1)
+    event_id: str = Field(..., min_length=1)
+    scenario_id: str = Field(..., min_length=1)
     event_type: SegmentedEventState
-    classification: str
+    classification: str = Field(..., min_length=1)
     start_time_days: float = Field(..., ge=0.0)
     end_time_days: float = Field(..., ge=0.0)
     duration_days: float = Field(..., ge=0.0)
     completion_status: str
+    resolution_status: EventResolutionStatus = "ACTIVE"
+    recovery_status: EventRecoveryStatus = "NOT_APPLICABLE"
     incomplete_recovery: bool = False
     generated_at_sim_time_days: float = Field(..., ge=0.0)
-    aquifer_id: str
-    aquifer_name: str
+    aquifer_id: str = Field(..., min_length=1)
+    aquifer_name: str = Field(..., min_length=1)
     affected_piezometers: list[str] = Field(default_factory=list)
     unaffected_piezometers: list[str] = Field(default_factory=list)
     faulted_or_missing_piezometers: list[str] = Field(default_factory=list)
-    registered_pump_activity: list[dict[str, object]] = Field(default_factory=list)
-    expected_hydraulic_response: dict[str, dict[str, float | None]] = Field(default_factory=dict)
-    observed_hydraulic_response: dict[str, dict[str, float | None]] = Field(default_factory=dict)
-    residual_and_uncertainty: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+    registered_pump_activity: list[RegisteredPumpActivitySummary] = Field(default_factory=list)
+    expected_hydraulic_response: dict[str, PiezometerExpectedResponseSummary] = Field(default_factory=dict)
+    observed_hydraulic_response: dict[str, PiezometerObservedResponseSummary] = Field(default_factory=dict)
+    residual_and_uncertainty: dict[str, PiezometerResidualUncertaintySummary] = Field(default_factory=dict)
+    max_positive_residual_m: float | None = None
+    max_residual_piezometer_id: str | None = None
+    max_residual_timestamp_days: float | None = None
+    uncertainty_at_max_residual_m: float | None = None
+    z_score_at_max_residual: float | None = None
+    max_z_score: float | None = None
+    max_z_piezometer_id: str | None = None
+    max_z_timestamp_days: float | None = None
+    residual_at_max_z_m: float | None = None
+    uncertainty_at_max_z_m: float | None = None
     sensor_quality_status: str
     evidence_level: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"]
+    hydraulic_discrepancy_strength: Literal["HIGH", "MODERATE", "LOW", "INSUFFICIENT"] = "MODERATE"
+    cause_attribution: CauseAttributionKind = "UNDETERMINED"
+    evidence_scope_note: str = DEFAULT_EVIDENCE_SCOPE_NOTE
     spatial_consistency: str
     explanation: str
     limitations: list[str] = Field(default_factory=list)
@@ -392,3 +585,26 @@ class OperationalEventReport(BaseModel):
         "Does not include hidden simulation truth, claim real-world field validation, localize unknown "
         "sources, or establish legal proof of unauthorized extraction."
     )
+
+    @model_validator(mode="after")
+    def _validate_report(self) -> OperationalEventReport:
+        for attr, val in (
+            ("report_id", self.report_id),
+            ("event_id", self.event_id),
+            ("scenario_id", self.scenario_id),
+            ("aquifer_id", self.aquifer_id),
+            ("aquifer_name", self.aquifer_name),
+        ):
+            _validate_observable_identifier(val, attr)
+        for pz in (
+            *self.affected_piezometers,
+            *self.unaffected_piezometers,
+            *self.faulted_or_missing_piezometers,
+            *self.expected_hydraulic_response.keys(),
+            *self.observed_hydraulic_response.keys(),
+            *self.residual_and_uncertainty.keys(),
+        ):
+            _validate_observable_identifier(pz, "piezometer_id")
+        if self.end_time_days < self.start_time_days:
+            raise ValueError("end_time_days must be >= start_time_days.")
+        return self

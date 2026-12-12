@@ -21,7 +21,8 @@ def test_streamlit_app_launches_and_passive_reruns_never_advance_time() -> None:
     assert ctrl.session.clock.current_step_index == -1
     assert len(ctrl.telemetry_frames) == 0
 
-    # Passive rerun (toggling a checkbox / radio without clicking step) must NOT advance simulation time
+    # Navigate to Digital Twin view, then passive rerun must NOT advance simulation time
+    at.radio(key="aquatrace_primary_nav").set_value("Digital Twin").run()
     at.checkbox(key="viz_layers").set_value(False).run()
     assert not at.exception
     assert ctrl.session.clock.current_step_index == -1
@@ -89,8 +90,9 @@ def test_recovery_ui_renders_safely_when_forecast_available_with_none_percentage
         time_to_90pct_days=None,
     )
 
-    # Trigger Streamlit rerun with the injected None-percentage RecoveryAssessment active
-    at.run()
+    # Navigate to Monitoring & Intelligence -> Hydraulic Fingerprints with injected RecoveryAssessment
+    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
+    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
     assert not at.exception
     captions = [c.value for c in at.caption]
     assert any("Unavailable (cessation reference absent/negligible)" in cap for cap in captions)
@@ -108,7 +110,8 @@ def test_streamlit_coarse_timestep_config_and_deferred_ml_render() -> None:
     ctrl.load_new_config(cfg_short, fit_ml=False)
     ctrl.run_complete()
 
-    at.run()
+    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
+    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
     assert not at.exception
     assert ctrl.ml_status.startswith("DEFERRED_INSUFFICIENT_SAMPLES")
     captions = [c.value for c in at.caption]
