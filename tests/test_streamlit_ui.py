@@ -14,7 +14,9 @@ APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 def test_streamlit_app_launches_and_passive_reruns_never_advance_time() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     assert not at.exception
-    assert len(at.title) == 1 and "AquaTrace Digital Twin" in at.title[0].value
+    assert any("AQUATRACE" in m.value for m in at.sidebar.markdown)
+    assert any("Groundwater Overview" in m.value for m in at.markdown)
+    assert any("SIMULATION" in m.value for m in at.markdown)
 
     ctrl: DigitalTwinController = at.session_state["aquatrace_controller"]
     assert ctrl.scenario_id == "S02"
@@ -22,7 +24,7 @@ def test_streamlit_app_launches_and_passive_reruns_never_advance_time() -> None:
     assert len(ctrl.telemetry_frames) == 0
 
     # Navigate to Digital Twin view, then passive rerun must NOT advance simulation time
-    at.radio(key="aquatrace_primary_nav").set_value("Digital Twin").run()
+    at.sidebar.button(key="nav_btn_Digital Twin").click().run()
     at.checkbox(key="viz_layers").set_value(False).run()
     assert not at.exception
     assert ctrl.session.clock.current_step_index == -1
@@ -90,9 +92,8 @@ def test_recovery_ui_renders_safely_when_forecast_available_with_none_percentage
         time_to_90pct_days=None,
     )
 
-    # Navigate to Monitoring & Intelligence -> Hydraulic Fingerprints with injected RecoveryAssessment
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
+    # Navigate to Fingerprints with injected RecoveryAssessment
+    at.sidebar.button(key="nav_btn_Fingerprints").click().run()
     assert not at.exception
     captions = [c.value for c in at.caption]
     assert any("Unavailable (cessation reference absent/negligible)" in cap for cap in captions)
@@ -110,8 +111,7 @@ def test_streamlit_coarse_timestep_config_and_deferred_ml_render() -> None:
     ctrl.load_new_config(cfg_short, fit_ml=False)
     ctrl.run_complete()
 
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
+    at.sidebar.button(key="nav_btn_Fingerprints").click().run()
     assert not at.exception
     assert ctrl.ml_status.startswith("DEFERRED_INSUFFICIENT_SAMPLES")
     captions = [c.value for c in at.caption]

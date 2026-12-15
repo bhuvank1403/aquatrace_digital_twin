@@ -30,9 +30,9 @@ APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 def test_stage3e_empty_history_and_app_rendering() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not at.exception
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
+    at.sidebar.button(key="nav_btn_Monitoring").click().run()
     assert "Monitoring Awaiting Simulation Steps" in "\n".join(m.value for m in at.markdown)
-    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
+    at.sidebar.button(key="nav_btn_Fingerprints").click().run()
     assert "Fingerprints Awaiting Simulation Steps" in "\n".join(m.value for m in at.markdown)
 
 
@@ -183,14 +183,13 @@ def test_stage3e_3f_apptest_monitoring_fingerprints_selection_and_reset() -> Non
     ctrl: DigitalTwinController = at.session_state["aquatrace_controller"]
     assert len(ctrl.telemetry_frames) == 10
 
-    # Navigate to Hydraulic Fingerprints to verify ML deferral message
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    at.radio(key="aquatrace_monitoring_nav").set_value("Hydraulic Fingerprints").run()
+    # Navigate to Fingerprints to verify ML deferral message
+    at.sidebar.button(key="nav_btn_Fingerprints").click().run()
     info_txt = "\n".join(i.value for i in at.info)
     assert "Multi-aquifer ML assessment is currently deferred" in info_txt
 
-    # Navigate to Piezometer Monitoring; changing selection must not advance time or mutate controller history
-    at.radio(key="aquatrace_monitoring_nav").set_value("Piezometer Monitoring").run()
+    # Navigate to Monitoring; changing selection must not advance time or mutate controller history
+    at.sidebar.button(key="nav_btn_Monitoring").click().run()
     steps_before = len(ctrl.telemetry_frames)
     at.selectbox(key="mon_pz_select_S14").set_value("pz_2").run()
     assert not at.exception

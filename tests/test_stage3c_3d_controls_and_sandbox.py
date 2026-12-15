@@ -234,14 +234,14 @@ def test_stage3c_3d_apptest_controls_sandbox_reset_and_passive_rerun() -> None:
     assert ctrl.scenario_id == "S14"
 
     # Navigate to Operations and apply registered pump command on borewell_a
-    at.radio(key="aquatrace_primary_nav").set_value("Operations").run()
+    at.sidebar.button(key="nav_btn_Operations").click().run()
     at.number_input(key="pump_rate_S14_borewell_a").set_value(195.0).run()
     at.button(key="btn_apply_pump_S14_borewell_a").click().run()
     assert not at.exception
     assert any("Command accepted for `borewell_a`" in s.value for s in at.success)
 
-    # Navigate to Simulation Sandbox and activate hidden source via sandbox UI
-    at.radio(key="aquatrace_primary_nav").set_value("Simulation Sandbox").run()
+    # Navigate to Sandbox and activate hidden source via sandbox UI
+    at.sidebar.button(key="nav_btn_Sandbox").click().run()
     assert any("SIMULATION SANDBOX — GROUND TRUTH AND EXPERIMENT CONTROLS" in m.value for m in at.markdown)
     at.button(key="btn_sandbox_start_S14_borewell_c").click().run()
     assert not at.exception

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 
 import pandas as pd
@@ -21,6 +22,7 @@ from aquatrace.schemas.aquifer import AquiferConfig, PrescribedBackgroundTrend
 from aquatrace.schemas.detection import DetectionState, SegmentedEventState
 from aquatrace.schemas.telemetry import ChannelStatus
 from aquatrace.schemas.wells import PumpingStepEvent, VirtualSensorConfig, WellConfig
+from aquatrace.simulation.observable import evaluate_operational_hydraulic_field
 from aquatrace.ui.charts import (
     build_drawdown_comparison_figure,
     build_fingerprint_figure,
@@ -40,11 +42,16 @@ from aquatrace.ui.components import (
     render_kpi_row,
     render_metadata_grid,
     render_page_header,
+    render_persistent_plotly_chart,
     render_section_heading,
     render_well_card_header,
     status_pill_html,
 )
-from aquatrace.ui.controls import format_flow_rate
+from aquatrace.ui.controls import (
+    clear_dynamic_ui_state,
+    format_flow_rate,
+    get_simulation_status_label,
+)
 from aquatrace.ui.plot_3d import build_aquifer_3d_figure
 from aquatrace.ui.state import DigitalTwinController
 
@@ -53,63 +60,162 @@ def _observable_dataframe(ctrl: DigitalTwinController) -> pd.DataFrame:
     return ctrl.get_observable_timeseries_df(ctrl.selected_point_id)
 
 
-def render_overview_view(ctrl: DigitalTwinController, flow_unit: str) -> None:
-    st.subheader(f"Scenario Overview — {ctrl.config.name}")
-    st.markdown(ctrl.config.description or "Idealized confined-aquifer groundwater digital twin.")
+def _open_digital_twin_page() -> None:
+    st.session_state["aquatrace_active_page"] = "Digital Twin"
+    st.session_state["aquatrace_skip_next_tick"] = True
 
-    st.info(
-        "**Scientific Scope & Assumptions:** Uses the idealized homogeneous, isotropic, laterally infinite "
-        "confined Theis analytical solution with superposition. Positive residuals (`R_head = H_expected - H_observed`) "
-        "indicate possible unexplained hydraulic stress—never legal proof of unauthorized extraction. Synthetic telemetry "
-        "is independent of hardware prototypes."
+
+def _resolve_3d_fields(ctrl: DigitalTwinController, solved_aqs, mode: str, step_idx: int) -> dict:
+    """Resolve per-aquifer hydraulic fields for stepped history or baseline H0 equilibrium at t = 0."""
+    fields = {}
+    if ctrl.telemetry_frames and 0 <= step_idx < len(ctrl.telemetry_frames):
+        for aq in solved_aqs:
+            snap = ctrl.get_3d_field(step_idx, mode, aquifer_id=aq.aquifer_id)
+            if snap is not None:
+                fields[aq.aquifer_id] = snap
+        return fields
+    for aq in solved_aqs:
+        fields[aq.aquifer_id] = evaluate_operational_hydraulic_field(
+            ctrl.observable_context,
+            [],
+            0.0,
+            0,
+            aquifer_id=aq.aquifer_id,
+        )
+    return fields
+
+
+def render_overview_view(ctrl: DigitalTwinController, flow_unit: str, hist_idx: int = -1) -> None:
+    """Reference-driven Groundwater Overview: dynamic environment summary, 3 KPIs, and operational 3D twin."""
+    solved_aqs = ctrl.observable_context.aquifer.get_solved_aquifers()
+    n_aquifers = len(solved_aqs)
+    n_reg_wells = len(ctrl.observable_context.monitored_wells)
+    n_piezometers = len(ctrl.observable_context.piezometers)
+
+    if n_aquifers == 1:
+        env_subtitle = "Single-aquifer monitoring environment"
+    elif n_aquifers == 2:
+        env_subtitle = "Two-aquifer monitoring environment"
+    else:
+        env_subtitle = f"{n_aquifers}-aquifer monitoring environment"
+
+    sim_status = get_simulation_status_label(ctrl, is_playing=bool(st.session_state.get("aquatrace_is_playing", False)))
+    t_now = ctrl.session.clock.current_time_days
+    overview_sub = f"{env_subtitle} · {ctrl.scenario_id} · {sim_status} · t = {t_now:.4f} d"
+
+    st.markdown(
+        f'<div style="margin-bottom:4px;">'
+        f'<div class="aq-page-heading">Groundwater Overview</div>'
+        f'<div class="aq-subtitle">{html.escape(overview_sub)}</div>'
+        f'</div>',
+        unsafe_allow_html=True,
     )
 
-    if not ctrl.telemetry_frames:
-        st.warning("Simulation is at t = 0.0 (CREATED). Use the sidebar controls (`Step`, `Run +50`, or `Run All`) to generate telemetry.")
-        return
-
-    pt_id = ctrl.selected_point_id
-    latest_res = ctrl.residual_frames[-1].points.get(pt_id)
-    latest_det = ctrl.detection_frames[-1].get(pt_id)
-    latest_tf = ctrl.telemetry_frames[-1]
-
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Detection State", latest_det.state.value if latest_det else "N/A")
-    c2.metric(
-        "Observed Head",
-        f"{latest_res.observed_head_m:.3f} m" if (latest_res and latest_res.observed_head_m is not None) else "UNAVAILABLE",
-    )
-    c3.metric(
-        "Expected Head (Reg.)",
-        f"{latest_res.expected_head_m:.3f} m" if (latest_res and latest_res.expected_head_m is not None) else "UNAVAILABLE",
-    )
-    c4.metric(
-        "Residual R_head ± σ",
-        (
-            f"{latest_res.head_residual_m:+.3f} ± {latest_res.residual_uncertainty_m:.3f} m"
-            if (latest_res and latest_res.head_residual_m is not None and latest_res.residual_uncertainty_m is not None)
-            else "WITHHELD"
-        ),
-    )
-    c5.metric(
-        "Quality Status",
-        latest_res.status.value if latest_res else "N/A",
+    st.markdown(
+        f'<div class="aq-overview-kpi-grid">'
+        f'<div class="aq-overview-kpi-card"><div class="aq-overview-kpi-label">Aquifers</div>'
+        f'<div class="aq-overview-kpi-value">{n_aquifers}</div></div>'
+        f'<div class="aq-overview-kpi-card"><div class="aq-overview-kpi-label">Registered wells</div>'
+        f'<div class="aq-overview-kpi-value">{n_reg_wells}</div></div>'
+        f'<div class="aq-overview-kpi-card"><div class="aq-overview-kpi-label">Piezometers</div>'
+        f'<div class="aq-overview-kpi-value">{n_piezometers}</div></div>'
+        f'</div>',
+        unsafe_allow_html=True,
     )
 
-    w_cols = st.columns(max(1, len(ctrl.observable_context.monitored_wells)))
-    for col, w in zip(w_cols, ctrl.observable_context.monitored_wells):
-        wm = latest_tf.measurements.get(w.well_id)
-        rate_str = format_flow_rate(wm.registered_pumping_rate_m3_per_day if wm else None, flow_unit)
-        cov_str = wm.registered_volume_coverage if wm else "unavailable"
-        col.metric(f"{w.well_id} Registered Flow", rate_str, delta=f"Vol Coverage: {cov_str}")
+    step_i = hist_idx if (0 <= hist_idx < len(ctrl.telemetry_frames)) else (len(ctrl.telemetry_frames) - 1)
+    aquifer_fields = _resolve_3d_fields(ctrl, solved_aqs, "operational", step_i)
 
-    if latest_det:
-        st.markdown(f"**Latest Evidence Summary ({pt_id}):** {latest_det.evidence.summary}")
+    latest_tel = ctrl.telemetry_frames[step_i] if 0 <= step_i < len(ctrl.telemetry_frames) else None
+    latest_res = ctrl.residual_frames[step_i] if 0 <= step_i < len(ctrl.residual_frames) else None
+    latest_det = ctrl.detection_frames[step_i] if 0 <= step_i < len(ctrl.detection_frames) else None
+    recon_wells = ctrl.reconstructed_well_history[step_i] if 0 <= step_i < len(ctrl.reconstructed_well_history) else None
+    is_latest = (not ctrl.telemetry_frames) or (step_i == len(ctrl.telemetry_frames) - 1)
+    pump_states = ctrl.get_registered_pump_states() if is_latest else None
+
+    with st.container(border=True):
+        hdr_l, hdr_r = st.columns([11, 1])
+        hdr_l.markdown(
+            '<div class="aq-twin-frame-header">'
+            '<span class="aq-twin-frame-title">Subsurface Digital Twin</span>'
+            '</div>',
+            unsafe_allow_html=True,
+        )
+        hdr_r.button(
+            "",
+            icon=":material/open_in_full:",
+            type="tertiary",
+            key="btn_overview_open_3d",
+            help="Open Digital Twin workspace",
+            on_click=_open_digital_twin_page,
+        )
+
+        fig_overview = build_aquifer_3d_figure(
+            field=next(iter(aquifer_fields.values()), None),
+            mode="operational",
+            observable_context=ctrl.observable_context,
+            truth_config=None,
+            show_darcy_flux=False,
+            strata_opacity=0.45,
+            aquifer_fields=aquifer_fields,
+            camera_preset="default",
+            view_style="cutaway",
+            show_layer_labels=True,
+            uirevision_key=f"overview_twin:{ctrl.scenario_id}",
+            latest_telemetry=latest_tel,
+            latest_residuals=latest_res,
+            latest_detections=latest_det,
+            reconstructed_wells=recon_wells,
+            pump_states=pump_states,
+            height=500,
+            show_title=False,
+            paper_bgcolor="#142033",
+            scene_bgcolor="#142033",
+        )
+        render_persistent_plotly_chart(fig_overview, key="overview_subsurface_3d", height=500)
+
+    if ctrl.telemetry_frames:
+        pt_id = ctrl.selected_point_id
+        latest_res_pt = ctrl.residual_frames[-1].points.get(pt_id)
+        latest_det_pt = ctrl.detection_frames[-1].get(pt_id)
+        latest_tf = ctrl.telemetry_frames[-1]
+        with st.expander("Latest Operational Snapshot", expanded=False):
+            st.caption(f"Point `{pt_id}` @ `t = {latest_tf.timestamp_days:.4f} d`")
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("Detection State", latest_det_pt.state.value if latest_det_pt else "N/A")
+            c2.metric(
+                "Observed Head",
+                f"{latest_res_pt.observed_head_m:.3f} m" if (latest_res_pt and latest_res_pt.observed_head_m is not None) else "UNAVAILABLE",
+            )
+            c3.metric(
+                "Expected Head (Reg.)",
+                f"{latest_res_pt.expected_head_m:.3f} m" if (latest_res_pt and latest_res_pt.expected_head_m is not None) else "UNAVAILABLE",
+            )
+            c4.metric(
+                "Residual R_head ± σ",
+                (
+                    f"{latest_res_pt.head_residual_m:+.3f} ± {latest_res_pt.residual_uncertainty_m:.3f} m"
+                    if (latest_res_pt and latest_res_pt.head_residual_m is not None and latest_res_pt.residual_uncertainty_m is not None)
+                    else "WITHHELD"
+                ),
+            )
+            c5.metric("Quality Status", latest_res_pt.status.value if latest_res_pt else "N/A")
+            w_cols = st.columns(max(1, len(ctrl.observable_context.monitored_wells)))
+            for col, w in zip(w_cols, ctrl.observable_context.monitored_wells):
+                wm = latest_tf.measurements.get(w.well_id)
+                rate_str = format_flow_rate(wm.registered_pumping_rate_m3_per_day if wm else None, flow_unit)
+                cov_str = wm.registered_volume_coverage if wm else "unavailable"
+                col.metric(f"{w.well_id} Registered Flow", rate_str, delta=f"Vol Coverage: {cov_str}")
+            if latest_det_pt:
+                st.markdown(f"**Latest Evidence Summary ({pt_id}):** {latest_det_pt.evidence.summary}")
 
 
 def render_configuration_view(ctrl: DigitalTwinController, flow_unit: str) -> None:
     st.subheader("Simulation & Aquifer Configuration")
-    st.caption("Parameter changes take effect cleanly upon clicking **Apply & Reset Simulation**.")
+    st.caption("Parameter changes take effect cleanly upon clicking **Apply Configuration & Reset Simulation**.")
+    cfg_fb = st.session_state.pop("aquatrace_config_feedback", None)
+    if cfg_fb:
+        st.success(cfg_fb)
 
     cfg = ctrl.config.model_copy(deep=True)
     with st.form("sim_config_form"):
@@ -179,12 +285,31 @@ def render_configuration_view(ctrl: DigitalTwinController, flow_unit: str) -> No
 
         submitted = st.form_submit_button("Apply Configuration & Reset Simulation", type="primary")
         if submitted:
-            cfg.aquifer = AquiferConfig(
-                transmissivity_m2_per_day=t_val,
-                storativity=s_val,
-                initial_head_m=h0_val,
-                thickness_m=b_val,
-                effective_porosity=(porosity if porosity > 0.0 else None),
+            updated_solved = []
+            def_id = cfg.aquifer.default_aquifer_id
+            for aq_layer in cfg.aquifer.solved_aquifers:
+                if aq_layer.aquifer_id == def_id:
+                    updated_solved.append(
+                        aq_layer.model_copy(
+                            update={
+                                "transmissivity_m2_per_day": t_val,
+                                "storativity": s_val,
+                                "initial_head_m": h0_val,
+                                "effective_porosity": (porosity if porosity > 0.0 else None),
+                            }
+                        )
+                    )
+                else:
+                    updated_solved.append(aq_layer.model_copy(deep=True))
+            cfg.aquifer = cfg.aquifer.model_copy(
+                update={
+                    "transmissivity_m2_per_day": t_val,
+                    "storativity": s_val,
+                    "initial_head_m": h0_val,
+                    "thickness_m": b_val,
+                    "effective_porosity": (porosity if porosity > 0.0 else None),
+                    "solved_aquifers": updated_solved,
+                }
             )
             cfg.random_seed = int(seed_val)
             cfg.duration_days = float(dur_val)
@@ -196,13 +321,13 @@ def render_configuration_view(ctrl: DigitalTwinController, flow_unit: str) -> No
                 period_days=cfg.background_trend.period_days,
             )
             cfg.wells = new_wells
+            clear_dynamic_ui_state()
             ctrl.load_new_config(cfg, fit_ml=True)
-            st.success("Configuration applied and simulation reset deterministically.")
+            st.session_state["aquatrace_config_feedback"] = "Configuration applied and simulation reset deterministically."
+            st.rerun(scope="app")
 
 
 def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
-    st.subheader("3D Geological & Confined-Aquifer Digital Twin")
-
     if "viz_camera_preset" not in st.session_state:
         st.session_state["viz_camera_preset"] = "default"
     if "viz_view_style" not in st.session_state:
@@ -210,44 +335,37 @@ def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
     if "viz_camera_rev" not in st.session_state:
         st.session_state["viz_camera_rev"] = 0
 
-    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
-    viz_mode_label = c1.radio(
+    hdr_l, hdr_r = st.columns([3.0, 2.2])
+    hdr_l.markdown(
+        '<div class="aq-page-heading">3D Geological & Confined-Aquifer Digital Twin</div>',
+        unsafe_allow_html=True,
+    )
+    viz_mode_label = hdr_r.radio(
         "Visualization Mode (Strict Isolation)",
         options=["Operational Mode (Registered Only)", "Simulation Ground Truth Mode (Layer A)"],
         index=0,
         horizontal=True,
         key="viz_mode_radio",
+        label_visibility="collapsed",
     )
     mode = "operational" if viz_mode_label.startswith("Operational") else "simulation_truth"
-    vert_exag = c2.slider("Vertical Exaggeration", min_value=1.0, max_value=20.0, value=5.0, step=0.5, key="viz_vert_exag")
-    show_layers = c3.checkbox("Illustrative Strata", value=True, key="viz_layers")
-    show_darcy = c4.checkbox("Darcy Flux q = -K∇H", value=True, key="viz_darcy")
 
-    v1, v2, v3, v4 = st.columns([1.3, 0.9, 0.9, 1.9])
-    strata_opacity = v1.slider("Strata Transparency", min_value=0.05, max_value=0.6, value=0.28, step=0.05, key="viz_strata_opacity")
-    show_reg_wells = v2.checkbox("Registered Wells", value=True, key="viz_show_wells")
-    show_pzs = v3.checkbox("Piezometers", value=True, key="viz_show_pzs")
-
-    solved_aqs = ctrl.observable_context.aquifer.get_solved_aquifers()
-    visible_aquifers: set[str] = set()
-    if len(solved_aqs) > 1:
-        aq_cols = v4.columns(len(solved_aqs))
-        for idx_aq, aq in enumerate(solved_aqs):
-            if aq_cols[idx_aq].checkbox(f"Show {aq.name}", value=True, key=f"viz_aq_{aq.aquifer_id}"):
-                visible_aquifers.add(aq.aquifer_id)
-    else:
-        visible_aquifers = {a.aquifer_id for a in solved_aqs}
-
-    h1, h2 = st.columns([1.6, 1.4])
-    hydraulic_metric_label = h1.radio(
+    top_l, top_r = st.columns([2.2, 2.8])
+    hydraulic_metric_label = top_l.radio(
         "Hydraulic Surface Metric",
         options=["Potentiometric Head H (m)", "Expected Drawdown s (m)"],
         index=0,
         horizontal=True,
         key="viz_hydraulic_metric",
+        label_visibility="collapsed",
     )
     hydraulic_metric = "drawdown" if "Drawdown" in hydraulic_metric_label else "head"
-    show_layer_labels = h2.checkbox("Show Geological Layer Labels", value=True, key="viz_layer_labels")
+    mode_pill = (
+        status_pill_html("LAYER A GROUND TRUTH (SANDBOX)", tone="critical", symbol="▲")
+        if mode == "simulation_truth"
+        else status_pill_html("OPERATIONAL MODE (OBSERVABLE ONLY)", tone="normal", symbol="●")
+    )
+    top_r.markdown(f"<div style='text-align:right;padding-top:2px;'>{mode_pill}</div>", unsafe_allow_html=True)
 
     cam_cols = st.columns([1, 1, 1, 1, 1, 1])
     if cam_cols[0].button("Isometric Cutaway", key="cam_default", width="stretch"):
@@ -275,16 +393,31 @@ def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
         st.session_state["viz_view_style"] = "cutaway"
         st.session_state["viz_camera_rev"] += 1
 
+    solved_aqs = ctrl.observable_context.aquifer.get_solved_aquifers()
+    visible_aquifers: set[str] = set()
     show_pore = False
-    if ctrl.observable_context.aquifer.effective_porosity is not None:
-        show_pore = st.checkbox("Show Average Linear Pore Velocity v = q / n_e (Distinct from Darcy Flux)", value=False, key="viz_pore")
+    with st.expander("3D Layer & Display Options", expanded=False):
+        c1, c2, c3, c4, c5 = st.columns([1.4, 1.4, 0.9, 0.9, 0.9])
+        vert_exag = c1.slider("Vertical Exaggeration", min_value=1.0, max_value=20.0, value=5.0, step=0.5, key="viz_vert_exag")
+        strata_opacity = c2.slider("Strata Transparency", min_value=0.05, max_value=0.6, value=0.38, step=0.05, key="viz_strata_opacity")
+        show_layers = c3.checkbox("Illustrative Strata", value=True, key="viz_layers")
+        show_darcy = c4.checkbox("Darcy Flux q = -K∇H", value=True, key="viz_darcy")
+        show_layer_labels = c5.checkbox("Geological Layer Labels", value=True, key="viz_layer_labels")
 
-    aquifer_fields = {}
-    if ctrl.telemetry_frames:
-        for aq in solved_aqs:
-            snap = ctrl.get_3d_field(hist_idx, mode, aquifer_id=aq.aquifer_id)
-            if snap is not None:
-                aquifer_fields[aq.aquifer_id] = snap
+        v1, v2, v3 = st.columns([1.0, 1.0, 2.2])
+        show_reg_wells = v1.checkbox("Registered Wells", value=True, key="viz_show_wells")
+        show_pzs = v2.checkbox("Piezometers", value=True, key="viz_show_pzs")
+        if len(solved_aqs) > 1:
+            aq_cols = v3.columns(len(solved_aqs))
+            for idx_aq, aq in enumerate(solved_aqs):
+                if aq_cols[idx_aq].checkbox(f"Show {aq.name}", value=True, key=f"viz_aq_{aq.aquifer_id}"):
+                    visible_aquifers.add(aq.aquifer_id)
+        else:
+            visible_aquifers = {a.aquifer_id for a in solved_aqs}
+        if ctrl.observable_context.aquifer.effective_porosity is not None:
+            show_pore = st.checkbox("Show Average Linear Pore Velocity v = q / n_e (Distinct from Darcy Flux)", value=False, key="viz_pore")
+
+    aquifer_fields = _resolve_3d_fields(ctrl, solved_aqs, mode, hist_idx)
 
     latest_tel = ctrl.telemetry_frames[hist_idx] if 0 <= hist_idx < len(ctrl.telemetry_frames) else None
     latest_res = ctrl.residual_frames[hist_idx] if 0 <= hist_idx < len(ctrl.residual_frames) else None
@@ -299,9 +432,8 @@ def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
 
     if mode == "simulation_truth":
         st.error(
-            "**SIMULATION GROUND TRUTH MODE (LAYER A):** Displays hidden unmonitored extraction wells and true "
-            "simulated potentiometric cones strictly for post-hoc simulation inspection. Unavailable in real monitoring "
-            "and strictly isolated from detection inputs."
+            "**SIMULATION GROUND TRUTH MODE (LAYER A):** Hidden unmonitored wells and true simulated cones "
+            "strictly for post-hoc inspection (excluded from operational detection)."
         )
         fig = build_aquifer_3d_figure(
             field=next(iter(aquifer_fields.values()), None),
@@ -327,12 +459,10 @@ def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
             latest_detections=latest_det,
             reconstructed_wells=recon_wells,
             pump_states=pump_states,
+            height=505,
+            show_title=False,
         )
     else:
-        st.success(
-            "**OPERATIONAL MODE (OBSERVABLE ONLY):** Confined potentiometric surfaces computed strictly from causally "
-            "reconstructed registered pumping. Hidden wells are excluded and invisible here."
-        )
         fig = build_aquifer_3d_figure(
             field=next(iter(aquifer_fields.values()), None),
             mode="operational",
@@ -357,13 +487,14 @@ def render_3d_view(ctrl: DigitalTwinController, hist_idx: int) -> None:
             latest_detections=latest_det,
             reconstructed_wells=recon_wells,
             pump_states=pump_states,
+            height=505,
+            show_title=False,
         )
 
-    st.plotly_chart(fig, width="stretch")
+    render_persistent_plotly_chart(fig, key="digital_twin_3d_chart", height=505)
     st.caption(
-        f"Vertical Exaggeration: {vert_exag:.1f}x | Borewell/piezometer casing diameters are schematic for 3D visibility. "
-        "Grid borders show finite display extent ONLY; analytical Theis aquifers extend to infinity. "
-        "Confined potentiometric surfaces H(x,y,t) represent hydraulic head elevation, not an unconfined draining water table."
+        f"VE {vert_exag:.1f}x | Finite domain borders shown for visualization only (analytical Theis extends to infinity); "
+        "confined potentiometric surfaces H(x,y,t) represent head elevation."
     )
 
 
@@ -710,6 +841,11 @@ def render_detection_view(ctrl: DigitalTwinController) -> None:
         st.info(
             "Multi-aquifer ML assessment is currently deferred. Operational assessment uses the accepted "
             "physics-based response, uncertainty and multi-piezometer evidence engine."
+        )
+    elif ctrl.ml_status == "WARMING_UP_BACKGROUND":
+        st.info(
+            "Isolation Forest & fingerprint baseline calibration is warming up in background; "
+            "physics-based response, robust statistical, and multi-piezometer engines remain active."
         )
 
     pt_id = ctrl.selected_point_id
@@ -1090,6 +1226,7 @@ def render_registered_pumping_controls(ctrl: DigitalTwinController, flow_unit: s
                             f"{float(res['target_rate_m3_per_day']):.1f} m3/d "
                             f"(requested at t={t_now:.4f} d, effective at t={float(res['applied_at_sim_time_days']):.4f} d)."
                         )
+                        st.session_state["aquatrace_skip_next_tick"] = True
                         st.rerun()
                     except (ValueError, RuntimeError) as exc:
                         st.error(f"Command rejected: {exc}")
@@ -1172,6 +1309,7 @@ def render_registered_pumping_controls(ctrl: DigitalTwinController, flow_unit: s
                                 f"Scheduled {len(events)} future event(s) for `{w_id}` "
                                 f"({'replaced future' if replace_flag else 'appended'}; historical entries preserved)."
                             )
+                            st.session_state["aquatrace_skip_next_tick"] = True
                             st.rerun()
                         except (ValueError, RuntimeError) as exc:
                             st.error(f"Schedule rejected: {exc}")
@@ -1272,6 +1410,7 @@ def render_hidden_extraction_sandbox(ctrl: DigitalTwinController) -> None:
                 f"Hidden source `{selected_hw}` scheduled ON at {ev.rate_m3_per_day:.1f} m3/d "
                 f"(effective at t={ev.time_days:.4f} d)."
             )
+            st.session_state["aquatrace_skip_next_tick"] = True
             st.rerun()
         except (ValueError, RuntimeError) as exc:
             st.error(f"Sandbox command rejected: {exc}")
@@ -1293,6 +1432,7 @@ def render_hidden_extraction_sandbox(ctrl: DigitalTwinController) -> None:
                 f"Hidden source `{selected_hw}` scheduled OFF (effective at t={ev.time_days:.4f} d). "
                 "Note: stopping hidden extraction does not immediately confirm hydraulic recovery."
             )
+            st.session_state["aquatrace_skip_next_tick"] = True
             st.rerun()
         except (ValueError, RuntimeError) as exc:
             st.error(f"Sandbox command rejected: {exc}")
@@ -1335,8 +1475,10 @@ def render_hidden_extraction_sandbox(ctrl: DigitalTwinController) -> None:
             latest_detections=ctrl.detection_frames[last_idx],
             reconstructed_wells=ctrl.reconstructed_well_history[last_idx],
             uirevision_key=f"sandbox_truth:{ctrl.scenario_id}",
+            height=500,
+            show_title=False,
         )
-        st.plotly_chart(fig_truth, width="stretch")
+        render_persistent_plotly_chart(fig_truth, key="sandbox_truth_3d_chart", height=500)
     else:
         render_empty_state("No Ground-Truth Field Yet", "Step the simulation at least once to render the Layer A full simulated hydraulic field.")
 
@@ -1529,6 +1671,22 @@ def render_recovery_monitoring_view(ctrl: DigitalTwinController) -> None:
         ]
     )
 
+    latest_feat_rec = ctrl.feature_frames[-1].get(pt_id) if ctrl.feature_frames else None
+    latest_res_rec = ctrl.residual_frames[-1].points.get(pt_id) if ctrl.residual_frames else None
+    elap_rec = latest_feat_rec.features.get("elapsed_recovery_days") if latest_feat_rec else None
+    if elap_rec is None:
+        rec_segs = [e for e in aq_events if e.event_state == SegmentedEventState.RECOVERY]
+        if rec_segs:
+            elap_rec = rec_segs[-1].duration_days
+    rec_dur_str = f"{float(elap_rec):.3f} d" if elap_rec is not None else "Unavailable"
+    res_head_str = (
+        f"{latest_res_rec.head_residual_m:+.3f} m"
+        if (latest_res_rec and latest_res_rec.head_residual_m is not None)
+        else "Unavailable"
+    )
+    aff_pzs_list = sorted({p for ev in aq_events for p in ev.affected_piezometers if not ev.is_active or ev.event_state == SegmentedEventState.RECOVERY or ev.affected_piezometers})
+    aff_pzs_str = ", ".join(aff_pzs_list) if aff_pzs_list else "None"
+
     cess_dd_str = f"{latest_rec.drawdown_at_cessation_m:.3f} m" if latest_rec.drawdown_at_cessation_m is not None else "Unavailable"
     rec_rate_str = f"{latest_rec.recovery_rate_m_per_day:+.3f} m/d" if latest_rec.recovery_rate_m_per_day is not None else "Unavailable"
     base_str = f"{latest_rec.pre_pumping_baseline_head_m:.3f} m" if latest_rec.pre_pumping_baseline_head_m is not None else "Unavailable"
@@ -1542,6 +1700,9 @@ def render_recovery_monitoring_view(ctrl: DigitalTwinController) -> None:
             ("Recovery Phase (Backend)", latest_rec.phase.value),
             ("Aquifer Event Recovery Status", latest_ev_rec_status),
             ("Event Resolution Status", latest_ev_res_status),
+            ("Recovery Duration", rec_dur_str),
+            ("Signed Residual Head (R_head)", res_head_str),
+            ("Affected Piezometers (Aquifer)", aff_pzs_str),
             ("Pre-Pumping Baseline Head", base_str),
             ("Drawdown at Cessation", cess_dd_str),
             ("Observed Recovery Rate", rec_rate_str),
@@ -1596,7 +1757,10 @@ def render_evidence_reports_view(ctrl: DigitalTwinController) -> None:
     # Passive report generation & cached exports: never finalizes active events or advances simulation time
     report, json_bytes, md_bytes, csv_bytes = ctrl.get_cached_operational_report_and_exports(selected_rep_ev_id)
 
-    render_section_heading("Operational Report Preview", f"Report ID: {report.report_id} | Generated at t = {report.generated_at_sim_time_days:.4f} d")
+    render_section_heading(
+        "Operational Report Preview",
+        f"Report ID: {report.report_id} | Scenario: {ctrl.scenario_id} | Steps Recorded: {len(ctrl.telemetry_frames)} | Generated at t = {report.generated_at_sim_time_days:.4f} d",
+    )
     render_metadata_grid(
         [
             ("Scenario & Event", f"{report.scenario_id} / {report.event_id} ({report.event_type.value})"),

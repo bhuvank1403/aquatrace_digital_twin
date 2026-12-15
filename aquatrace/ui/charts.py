@@ -18,20 +18,20 @@ from aquatrace.simulation.observable import ObservableSimulationContext
 from aquatrace.ui.theme import get_plotly_theme_layout
 
 
-def _apply_theme(fig: go.Figure, title: str, x_title: str, y_title: str, height: int = 330, uirevision: str | None = None) -> None:
+def _apply_theme(fig: go.Figure, title: str, x_title: str, y_title: str, height: int = 250, uirevision: str | None = None) -> None:
     pt = get_plotly_theme_layout()
     fig.update_layout(
-        title=title,
+        title=dict(text=title, font=dict(size=13)),
         xaxis_title=x_title,
         yaxis_title=y_title,
         height=height,
-        margin=dict(l=48, r=20, t=44, b=36),
+        margin=dict(l=44, r=14, t=36, b=28),
         paper_bgcolor=pt["paper_bgcolor"],
         plot_bgcolor=pt["plot_bgcolor"],
         font=pt["font"],
         xaxis=dict(gridcolor="#26364B", zerolinecolor="#26364B"),
         yaxis=dict(gridcolor="#26364B", zerolinecolor="#26364B"),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0, font=dict(size=9)),
         uirevision=uirevision,
     )
 
@@ -157,7 +157,7 @@ def build_head_comparison_figure(
         f"Expected vs Observed Hydraulic Head — {point_id} (gaps = missing/unsampled)",
         "Simulation Time (days)",
         "Hydraulic Head (m)",
-        height=350,
+        height=265,
         uirevision=uirevision,
     )
     return fig
@@ -207,7 +207,7 @@ def build_drawdown_comparison_figure(
         f"Drawdown Comparison — {point_id} ({base_note}; increasing drawdown = falling head)",
         "Simulation Time (days)",
         "Drawdown (m)",
-        height=320,
+        height=255,
         uirevision=uirevision,
     )
     return fig
@@ -271,7 +271,7 @@ def build_residual_uncertainty_figure(
         f"Signed Head Residual R_head = H_expected - H_observed ({point_id}) [+ = Lower Observed Head]",
         "Simulation Time (days)",
         "Head Residual (m)",
-        height=330,
+        height=255,
         uirevision=uirevision,
     )
     return fig
@@ -338,7 +338,7 @@ def build_standardized_residual_figure(
         f"Standardized Residual & Backend Detection State — {point_id} (dimensionless)",
         "Simulation Time (days)",
         "Standardized Residual z (dimensionless)",
-        height=330,
+        height=255,
         uirevision=uirevision,
     )
     return fig
@@ -354,7 +354,7 @@ def build_flow_telemetry_figure(
 ) -> go.Figure:
     fig = go.Figure()
     if df.empty:
-        _apply_theme(fig, "Registered Pumping Rate Telemetry (m³/day)", "Simulation Time (days)", "Flow Rate (m³/day)", height=290, uirevision=uirevision)
+        _apply_theme(fig, "Registered Pumping Rate Telemetry (m³/day)", "Simulation Time (days)", "Flow Rate (m³/day)", height=230, uirevision=uirevision)
         return fig
     for w_id in well_ids:
         col = f"{w_id}_flow_m3_per_day"
@@ -398,7 +398,7 @@ def build_flow_telemetry_figure(
         "Registered Pumping Rate Telemetry (m³/day) — Not Total Aquifer Extraction",
         "Simulation Time (days)",
         "Flow Rate (m³/day)",
-        height=290,
+        height=230,
         uirevision=uirevision,
     )
     return fig
@@ -440,7 +440,7 @@ def build_multi_pz_head_comparison_figure(
         f"Multi-Piezometer Head Comparison — {aquifer_name}",
         "Simulation Time (days)",
         "Hydraulic Head (m)",
-        height=320,
+        height=255,
         uirevision=uirevision,
     )
     return fig
@@ -476,7 +476,7 @@ def build_multi_pz_residual_comparison_figure(
     else:
         title = f"Multi-Piezometer Signed Residuals R_head — {aquifer_name}"
         y_title = "Signed Head Residual (m)"
-    _apply_theme(fig, title, "Simulation Time (days)", y_title, height=310, uirevision=uirevision)
+    _apply_theme(fig, title, "Simulation Time (days)", y_title, height=250, uirevision=uirevision)
     return fig
 
 
@@ -554,7 +554,7 @@ def build_operational_monitoring_map(
         "Operational Monitoring Network Map (No Source Localization or Interpolated Field)",
         "Easting X (m)",
         "Northing Y (m)",
-        height=340,
+        height=265,
         uirevision=uirevision,
     )
     fig.update_yaxes(scaleanchor="x", scaleratio=1)
@@ -614,7 +614,7 @@ def build_fingerprint_figure(df: pd.DataFrame, fingerprint: BorewellFingerprint 
         "Hydraulic Response Fingerprint Ratio (Normalized Drawdown s_obs / s_exp)",
         "Normalized Episode Time",
         "Drawdown Ratio (dimensionless)",
-        height=300,
+        height=245,
     )
     return fig
 
@@ -622,7 +622,7 @@ def build_fingerprint_figure(df: pd.DataFrame, fingerprint: BorewellFingerprint 
 def build_recovery_figure(recovery: RecoveryAssessment | None) -> go.Figure:
     fig = go.Figure()
     if recovery is None or not recovery.forecast_available:
-        _apply_theme(fig, "Post-Pumping Recovery Projection (Awaiting Pump Shutdown)", "Simulation Time (days)", "Remaining Drawdown (m)", height=280)
+        _apply_theme(fig, "Post-Pumping Recovery Projection (Awaiting Pump Shutdown)", "Simulation Time (days)", "Remaining Drawdown (m)", height=240)
         return fig
     fig.add_trace(
         go.Scatter(
@@ -658,7 +658,7 @@ def build_recovery_figure(recovery: RecoveryAssessment | None) -> go.Figure:
         f"Projected Remaining Drawdown After Pumping Cessation ({recovery.point_id})",
         "Simulation Time (days)",
         "Remaining Drawdown (m)",
-        height=280,
+        height=240,
     )
     return fig
 
@@ -673,7 +673,7 @@ def build_operational_event_timeline_figure(
     """Chronological timeline of emitted operational events and milestones (zero Layer A truth)."""
     fig = go.Figure()
     if not events:
-        _apply_theme(fig, "Operational Event Timeline", "Simulation Time (days)", "Aquifer", height=260, uirevision=uirevision)
+        _apply_theme(fig, "Operational Event Timeline", "Simulation Time (days)", "Aquifer", height=225, uirevision=uirevision)
         return fig
 
     state_colors = {
@@ -744,7 +744,7 @@ def build_operational_event_timeline_figure(
         "Operational Event & Transition Timeline (Emitted Operational Events Only)",
         "Simulation Time (days)",
         "Monitored Aquifer",
-        height=280,
+        height=230,
         uirevision=uirevision,
     )
     return fig

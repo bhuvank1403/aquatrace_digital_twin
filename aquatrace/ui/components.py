@@ -3,9 +3,86 @@
 from __future__ import annotations
 
 import html
+import json
+import pathlib
 from typing import Literal
 
+import plotly
+import plotly.graph_objects as go
 import streamlit as st
+
+_PLOTLY_MIN_JS_PATH = pathlib.Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
+_PERSISTENT_PLOTLY_COMPONENT = None
+
+
+def _get_persistent_plotly_component():
+    """Register singleton st.components.v2 Plotly.react wrapper so WebGL canvas persists across ticks."""
+    global _PERSISTENT_PLOTLY_COMPONENT
+    if _PERSISTENT_PLOTLY_COMPONENT is None:
+        plotly_src = _PLOTLY_MIN_JS_PATH.read_text(encoding="utf-8")
+        js_code = (
+            "if (!window.Plotly) {\n"
+            "  (function() {\n"
+            f"{plotly_src}\n"
+            "  }).call(window);\n"
+            "}\n"
+            "export default function(component) {\n"
+            "  const { data, parentElement } = component;\n"
+            "  let div = parentElement.querySelector('.aq-persistent-plotly');\n"
+            "  if (!div) {\n"
+            "    div = document.createElement('div');\n"
+            "    div.className = 'aq-persistent-plotly';\n"
+            "    div.style.width = '100%';\n"
+            "    parentElement.appendChild(div);\n"
+            "  }\n"
+            "  if (!div.__aqRo && typeof ResizeObserver !== 'undefined') {\n"
+            "    div.__aqRo = new ResizeObserver(() => {\n"
+            "      if (window.Plotly && div.data && div.isConnected) {\n"
+            "        window.Plotly.Plots.resize(div);\n"
+            "      }\n"
+            "    });\n"
+            "    div.__aqRo.observe(div);\n"
+            "  }\n"
+            "  const spec = data && data.spec ? data.spec : null;\n"
+            "  if (spec && window.Plotly) {\n"
+            "    const layout = Object.assign({}, spec.layout || {});\n"
+            "    const h = data.height || layout.height || 520;\n"
+            "    div.style.height = h + 'px';\n"
+            "    window.Plotly.react(\n"
+            "      div,\n"
+            "      spec.data || [],\n"
+            "      layout,\n"
+            "      data.config || { responsive: true, displaylogo: false }\n"
+            "    );\n"
+            "  }\n"
+            "}\n"
+        )
+        _PERSISTENT_PLOTLY_COMPONENT = st.components.v2.component(
+            "aquatrace_persistent_plotly",
+            js=js_code,
+            isolate_styles=False,
+        )
+    return _PERSISTENT_PLOTLY_COMPONENT
+
+
+def render_persistent_plotly_chart(
+    fig: go.Figure,
+    *,
+    key: str,
+    height: int | None = None,
+) -> None:
+    """Render Plotly figure with in-place Plotly.react updates (prevents WebGL canvas remount flicker)."""
+    comp = _get_persistent_plotly_component()
+    spec = json.loads(fig.to_json())
+    eff_height = int(height or spec.get("layout", {}).get("height") or 520)
+    comp(
+        key=key,
+        data={
+            "spec": spec,
+            "height": eff_height,
+            "config": {"responsive": True, "displaylogo": False},
+        },
+    )
 
 
 StatusTone = Literal["normal", "warning", "critical", "info", "neutral"]

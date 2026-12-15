@@ -1,6 +1,8 @@
-"""AquaTrace Digital Twin — Main Streamlit Control Room (Lazy Single-Active-View Routing)."""
+"""AquaTrace Digital Twin — Main Streamlit Control Room (9-Destination Workspace Routing)."""
 
 from __future__ import annotations
+
+import time
 
 import streamlit as st
 
@@ -30,61 +32,65 @@ st.set_page_config(
 inject_global_theme_css()
 
 controller = get_or_init_controller(st.session_state)
-flow_unit, hist_idx_str = render_sidebar_controls(controller)
-hist_idx = int(hist_idx_str)
+active_page, flow_unit, hist_idx_str = render_sidebar_controls(controller)
 
-render_status_header(controller, is_playing=bool(st.session_state.get("aquatrace_is_playing", False)))
+_PLAYBACK_INTERVAL_SECONDS = 0.80
+_MIN_TICK_GAP_SECONDS = 0.60
+is_playing_now = bool(st.session_state.get("aquatrace_is_playing", False))
 
-PRIMARY_SECTIONS = [
-    "Overview",
-    "Digital Twin",
-    "Operations",
-    "Monitoring & Intelligence",
-    "Simulation Sandbox",
-]
-MONITORING_SUBVIEWS = [
-    "Piezometer Monitoring",
-    "Hydraulic Fingerprints",
-    "Operational Events",
-    "Recovery Monitoring",
-    "Evidence Reports",
-]
 
-primary_nav = st.radio(
-    "Primary Navigation",
-    options=PRIMARY_SECTIONS,
-    horizontal=True,
-    label_visibility="collapsed",
-    key="aquatrace_primary_nav",
-)
+@st.fragment(run_every=_PLAYBACK_INTERVAL_SECONDS if is_playing_now else None)
+def _render_live_workspace_fragment() -> None:
+    playing = bool(st.session_state.get("aquatrace_is_playing", False))
+    page_now = str(st.session_state.get("aquatrace_active_page", active_page))
+    if page_now != active_page:
+        st.rerun(scope="app")
 
-if primary_nav == "Overview":
-    render_overview_view(controller, flow_unit)
-    with st.expander("Site & Hydraulic Configuration", expanded=False):
-        render_configuration_view(controller, flow_unit)
-elif primary_nav == "Digital Twin":
-    render_3d_view(controller, hist_idx)
-elif primary_nav == "Operations":
-    render_registered_pumping_controls(controller, flow_unit)
-elif primary_nav == "Monitoring & Intelligence":
-    monitoring_nav = st.radio(
-        "Monitoring & Intelligence View",
-        options=MONITORING_SUBVIEWS,
-        horizontal=True,
-        label_visibility="collapsed",
-        key="aquatrace_monitoring_nav",
+    if playing:
+        skip_step = bool(st.session_state.pop("aquatrace_skip_next_tick", False))
+        now_mono = time.monotonic()
+        last_tick = float(st.session_state.get("aquatrace_last_tick_ts", 0.0))
+        if not skip_step and (now_mono - last_tick) >= _MIN_TICK_GAP_SECONDS:
+            speed = int(st.session_state.get("sidebar_playback_speed", 4))
+            tick_epoch = st.session_state.get("aquatrace_play_epoch")
+            advanced = controller.advance_playback_tick(speed, expected_epoch=tick_epoch)
+            st.session_state["aquatrace_last_tick_ts"] = time.monotonic()
+            if not advanced or not controller.session.clock.has_next():
+                st.session_state["aquatrace_is_playing"] = False
+                st.rerun(scope="app")
+            st.session_state.pop("sidebar_hist_idx", None)
+
+    playing = bool(st.session_state.get("aquatrace_is_playing", False))
+    hist_idx = (
+        -1
+        if (playing or "sidebar_hist_idx" not in st.session_state)
+        else int(st.session_state.get("sidebar_hist_idx", hist_idx_str))
     )
-    if monitoring_nav == "Piezometer Monitoring":
+
+    render_status_header(controller, is_playing=playing)
+
+    if page_now == "Overview":
+        render_overview_view(controller, flow_unit, hist_idx=hist_idx)
+        with st.expander("Site & Hydraulic Configuration", expanded=False):
+            render_configuration_view(controller, flow_unit)
+    elif page_now == "Digital Twin":
+        render_3d_view(controller, hist_idx)
+    elif page_now == "Operations":
+        render_registered_pumping_controls(controller, flow_unit)
+    elif page_now == "Monitoring":
         render_sensor_monitoring_view(controller, flow_unit)
-    elif monitoring_nav == "Hydraulic Fingerprints":
+    elif page_now == "Fingerprints":
         render_detection_view(controller)
-    elif monitoring_nav == "Operational Events":
+    elif page_now == "Events":
         render_operational_events_view(controller)
-    elif monitoring_nav == "Recovery Monitoring":
+    elif page_now == "Recovery":
         render_recovery_monitoring_view(controller)
-    elif monitoring_nav == "Evidence Reports":
+    elif page_now == "Reports":
         render_evidence_reports_view(controller)
-elif primary_nav == "Simulation Sandbox":
-    render_hidden_extraction_sandbox(controller)
-    st.divider()
-    render_evaluation_view(controller)
+    elif page_now == "Sandbox":
+        render_hidden_extraction_sandbox(controller)
+        st.divider()
+        render_evaluation_view(controller)
+
+
+_render_live_workspace_fragment()

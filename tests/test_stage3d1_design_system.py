@@ -72,8 +72,8 @@ def test_stage3d1_s14_sandbox_command_updates_schedule_and_effective_state_immed
     assert hs_before["is_active_effective"] is False
     assert [ev.time_days for ev in hs_before["runtime_schedule"]] == [0.6]
 
-    # Navigate to Simulation Sandbox and activate Hidden Extraction at 220 m3/d
-    at.radio(key="aquatrace_primary_nav").set_value("Simulation Sandbox").run()
+    # Navigate to Sandbox and activate Hidden Extraction at 220 m3/d
+    at.sidebar.button(key="nav_btn_Sandbox").click().run()
     at.number_input(key="sandbox_rate_S14_borewell_c").set_value(220.0).run()
     at.button(key="btn_sandbox_start_S14_borewell_c").click().run()
     assert not at.exception
@@ -104,7 +104,7 @@ def test_stage3d1_registered_pump_command_refreshes_pending_pill_immediately() -
     at.button(key="btn_load_scenario").click().run()
     assert not at.exception
 
-    at.radio(key="aquatrace_primary_nav").set_value("Operations").run()
+    at.sidebar.button(key="nav_btn_Operations").click().run()
     at.number_input(key="pump_rate_S13_borewell_a").set_value(205.0).run()
     at.button(key="btn_apply_pump_S13_borewell_a").click().run()
     assert not at.exception

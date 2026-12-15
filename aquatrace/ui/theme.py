@@ -18,22 +18,22 @@ THEME_TOKENS: dict[str, object] = {
         "critical": "#EF4444",
     },
     "typography": {
-        "app_title": "28px",
-        "page_heading": "24px",
-        "section_heading": "18px",
-        "component_heading": "15px",
-        "body": "14px",
-        "label": "12px",
+        "app_title": "24px",
+        "page_heading": "20px",
+        "section_heading": "15px",
+        "component_heading": "14px",
+        "body": "13px",
+        "label": "11px",
         "metadata": "11px",
-        "kpi_primary": "26px",
-        "kpi_secondary": "18px",
+        "kpi_primary": "22px",
+        "kpi_secondary": "16px",
     },
     "spacing": {
-        "xs": "4px",
-        "sm": "8px",
-        "md": "12px",
-        "lg": "16px",
-        "xl": "24px",
+        "xs": "3px",
+        "sm": "6px",
+        "md": "10px",
+        "lg": "12px",
+        "xl": "16px",
     },
 }
 
@@ -59,9 +59,226 @@ def inject_global_theme_css() -> None:
 }}
 
 .block-container {{
-    padding-top: {s["lg"]};
-    padding-bottom: {s["xl"]};
-    max-width: 1440px;
+    padding-top: 0.45rem;
+    padding-bottom: 1.0rem;
+    padding-left: 1.25rem;
+    padding-right: 1.25rem;
+    max-width: 1480px;
+}}
+
+/* Prevent stale element opacity dimming pulses during smooth fragment playback */
+[data-testid="stMainBlockContainer"] [data-stale="true"] {{
+    opacity: 1 !important;
+    transition: none !important;
+}}
+
+/* Slim top shell bar and sidebar/canvas harmony */
+[data-testid="stHeader"] {{
+    background: transparent !important;
+    height: 2.25rem;
+}}
+
+[data-testid="stSidebar"] {{
+    background-color: {c["bg"]} !important;
+    border-right: 1px solid {c["border"]};
+    min-width: 224px !important;
+    max-width: 244px !important;
+}}
+
+[data-testid="stSidebar"] > div:first-child {{
+    padding-top: 0.4rem;
+}}
+
+[data-testid="stSidebarHeader"] {{
+    height: 1.65rem;
+    margin-bottom: 0;
+    padding-bottom: 0;
+}}
+
+.aq-topbar-brand {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 4px 8px 4px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid {c["border"]};
+}}
+
+.aq-brand-title {{
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: {c["text"]};
+    text-transform: uppercase;
+    line-height: 1;
+}}
+
+.aq-topbar-status {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 2px 96px 8px 0;
+    margin-bottom: 8px;
+    border-bottom: 1px solid {c["border"]};
+}}
+
+.aq-topbar-meta {{
+    font-size: 12px;
+    color: {c["muted"]};
+    letter-spacing: 0.01em;
+}}
+
+.aq-sim-badge {{
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: {c["accent"]};
+    text-transform: uppercase;
+    white-space: nowrap;
+}}
+
+.aq-sim-dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: {c["accent"]};
+    display: inline-block;
+    box-shadow: 0 0 8px rgba(34, 211, 238, 0.55);
+}}
+
+.aq-workspace-label {{
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: {c["muted"]};
+    padding: 2px 6px 4px 6px;
+}}
+
+/* Sidebar WORKSPACE button styling (compact rail fitting comfortably with controls) */
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {{
+    gap: 0.25rem;
+}}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] .stButton > button {{
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    gap: 7px !important;
+    padding: 0.24rem 0.6rem !important;
+    min-height: 1.78rem !important;
+    border-radius: 6px !important;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}}
+
+[data-testid="stSidebar"] [data-testid="stVerticalBlock"] .stButton > button > div {{
+    display: flex !important;
+    align-items: center !important;
+    justify-content: flex-start !important;
+    gap: 8px !important;
+}}
+
+[data-testid="stSidebar"] .stButton > button[kind="primary"] [data-testid="stIconMaterial"] {{
+    color: {c["accent"]} !important;
+}}
+
+[data-testid="stSidebar"] .stButton > button[kind="secondary"] {{
+    background: transparent !important;
+    border: 1px solid transparent !important;
+    color: {c["muted"]} !important;
+}}
+
+[data-testid="stSidebar"] .stButton > button[kind="secondary"]:hover {{
+    background: rgba(26, 41, 66, 0.75) !important;
+    color: {c["text"]} !important;
+    border-color: {c["border"]} !important;
+}}
+
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {{
+    background: rgba(34, 211, 238, 0.14) !important;
+    border: 1px solid rgba(34, 211, 238, 0.32) !important;
+    color: {c["text"]} !important;
+    font-weight: 600 !important;
+}}
+
+/* Keep Simulation Controls expander buttons standard compact controls */
+[data-testid="stSidebar"] [data-testid="stExpander"] .stButton > button {{
+    justify-content: center !important;
+    text-align: center !important;
+    font-size: 11.5px !important;
+    padding: 0.30rem 0.25rem !important;
+    background: {c["panel"]} !important;
+    border: 1px solid {c["border"]} !important;
+    color: {c["text"]} !important;
+}}
+
+[data-testid="stSidebar"] [data-testid="stExpander"] .stButton > button[kind="primary"] {{
+    background: rgba(34, 211, 238, 0.18) !important;
+    border-color: rgba(34, 211, 238, 0.5) !important;
+}}
+
+/* Overview KPI & Subsurface Digital Twin cards matching compact hierarchy */
+.aq-overview-kpi-grid {{
+    display: grid;
+    grid-template-columns: repeat(3, minmax(135px, 1fr));
+    gap: 10px;
+    margin: 6px 0 8px 0;
+}}
+
+.aq-overview-kpi-card {{
+    background: {c["panel"]};
+    border: 1px solid {c["border"]};
+    border-radius: 8px;
+    padding: 8px 14px;
+}}
+
+.aq-overview-kpi-label {{
+    font-size: 11px;
+    color: {c["muted"]};
+    font-weight: 500;
+    margin-bottom: 3px;
+}}
+
+.aq-overview-kpi-value {{
+    font-size: 22px;
+    font-weight: 700;
+    color: {c["text"]};
+    line-height: 1.08;
+}}
+
+.aq-twin-frame-header {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px 2px 2px;
+}}
+
+.aq-twin-frame-title {{
+    font-size: 15px;
+    font-weight: 600;
+    color: {c["text"]};
+}}
+
+.aq-twin-frame-meta {{
+    font-size: 12px;
+    color: {c["muted"]};
+}}
+
+@media (max-width: 960px) {{
+    .block-container {{
+        padding-left: {s["md"]};
+        padding-right: {s["md"]};
+    }}
+    .aq-overview-kpi-grid {{
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    }}
 }}
 
 .aq-header-bar {{

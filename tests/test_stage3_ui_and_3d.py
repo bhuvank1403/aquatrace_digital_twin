@@ -38,27 +38,28 @@ def test_stage3a_operational_scenario_catalog_excludes_hidden_truth() -> None:
 def test_stage3a_app_shell_navigation_and_passive_rerun_invariance() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=30).run()
     assert not at.exception
-    assert "AquaTrace Digital Twin" in at.title[0].value
-    assert any("SYNTHETIC SIMULATION" in c.value for c in at.caption)
+    assert any("AQUATRACE" in m.value for m in at.sidebar.markdown)
+    assert any("SIMULATION" in m.value for m in at.markdown)
+    assert any("Groundwater Overview" in m.value for m in at.markdown)
 
-    # Verify 5 primary navigation sections + 5 Monitoring & Intelligence sub-views exist
-    primary_opts = list(at.radio(key="aquatrace_primary_nav").options)
-    assert primary_opts == [
+    # Verify 9 WORKSPACE destinations exist in sidebar and zero redundant primary/secondary radio nav bars exist
+    expected_pages = [
         "Overview",
         "Digital Twin",
         "Operations",
-        "Monitoring & Intelligence",
-        "Simulation Sandbox",
+        "Monitoring",
+        "Fingerprints",
+        "Events",
+        "Recovery",
+        "Reports",
+        "Sandbox",
     ]
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    mon_opts = list(at.radio(key="aquatrace_monitoring_nav").options)
-    assert mon_opts == [
-        "Piezometer Monitoring",
-        "Hydraulic Fingerprints",
-        "Operational Events",
-        "Recovery Monitoring",
-        "Evidence Reports",
-    ]
+    sidebar_btn_keys = {b.key for b in at.sidebar.button}
+    for page_name in expected_pages:
+        assert f"nav_btn_{page_name}" in sidebar_btn_keys
+    assert not any(r.key in ("aquatrace_primary_nav", "aquatrace_monitoring_nav") for r in at.radio)
+    at.sidebar.button(key="nav_btn_Monitoring").click().run()
+    assert at.session_state["aquatrace_active_page"] == "Monitoring"
 
     ctrl = at.session_state["aquatrace_controller"]
     ctrl_id = id(ctrl)

@@ -40,6 +40,17 @@ def _short_pz_label(pz_id: str, label: str) -> str:
     return pz_id
 
 
+def _short_well_label(well_id: str, label: str) -> str:
+    """Return compact borewell callout (e.g. A, B, D) while keeping well_id in hover/legend."""
+    m = re.search(r"Borewell\s+([A-Za-z0-9]+)", label.strip(), flags=re.IGNORECASE)
+    if m:
+        return m.group(1).upper()
+    m_id = re.match(r"^borewell_([A-Za-z0-9]+)$", well_id.strip(), flags=re.IGNORECASE)
+    if m_id:
+        return m_id.group(1).upper()
+    return well_id
+
+
 def _build_box_vertices(
     x0: float, x1: float, y0: float, y1: float, z0: float, z1: float
 ) -> tuple[list[float], list[float], list[float]]:
@@ -227,33 +238,43 @@ def _get_or_build_static_geometry(
     pz_radius = max(1.8, 0.009 * span)
 
     well_meshes = {}
+    aq_depth_map = {a.aquifer_id: (a.top_depth_m, a.bottom_depth_m) for a in aq.get_solved_aquifers()}
     for w in observable_context.monitored_wells:
-        scr_top = w.screen_top_depth_m if w.screen_top_depth_m is not None else 0.0
-        scr_bot = w.screen_bottom_depth_m if w.screen_bottom_depth_m is not None else max(scr_top + 10.0, 20.0)
+        w_aq = w.aquifer_layer_id or aq.default_aquifer_id
+        aq_top, aq_bot = aq_depth_map.get(w_aq, (0.0, max(aq.thickness_m, 20.0)))
+        has_explicit_screen = w.screen_top_depth_m is not None and w.screen_bottom_depth_m is not None
+        scr_top = float(w.screen_top_depth_m) if has_explicit_screen else aq_top
+        scr_bot = float(w.screen_bottom_depth_m) if has_explicit_screen else aq_bot
+        z_casing_bot = _depth_to_z(ground_elev, scr_top if has_explicit_screen else aq_bot, vertical_exaggeration)
         z_st = _depth_to_z(ground_elev, scr_top, vertical_exaggeration)
         z_sb = _depth_to_z(ground_elev, scr_bot, vertical_exaggeration)
         well_meshes[w.well_id] = {
-            "casing": _build_cylinder_mesh_coords(w.x_m, w.y_m, well_radius, z_st, z_g, n_sides=10),
-            "screen": _build_cylinder_mesh_coords(w.x_m, w.y_m, well_radius * 1.18, z_sb, z_st, n_sides=10),
+            "casing": _build_cylinder_mesh_coords(w.x_m, w.y_m, well_radius, z_casing_bot, z_g, n_sides=10),
+            "screen": _build_cylinder_mesh_coords(w.x_m, w.y_m, well_radius * 1.18, z_sb, z_st, n_sides=10) if has_explicit_screen else None,
             "wellhead": _build_cylinder_mesh_coords(w.x_m, w.y_m, well_radius * 1.55, z_g, z_g + 1.4 * vertical_exaggeration, n_sides=10),
+            "has_screen": has_explicit_screen,
             "scr_top": scr_top,
             "scr_bot": scr_bot,
+            "penetration_bot": scr_bot if has_explicit_screen else aq_bot,
             "z_top": z_g + 2.2 * vertical_exaggeration,
         }
 
     pz_meshes = {}
     for p in observable_context.piezometers:
-        scr_top = p.screen_top_depth_m if p.screen_top_depth_m is not None else max(0.0, p.observation_depth_m - 2.5)
-        scr_bot = p.screen_bottom_depth_m if p.screen_bottom_depth_m is not None else (p.observation_depth_m + 2.5)
+        has_explicit_screen = p.screen_top_depth_m is not None and p.screen_bottom_depth_m is not None
+        scr_top = float(p.screen_top_depth_m) if has_explicit_screen else float(p.observation_depth_m)
+        scr_bot = float(p.screen_bottom_depth_m) if has_explicit_screen else float(p.observation_depth_m)
         z_st = _depth_to_z(ground_elev, scr_top, vertical_exaggeration)
         z_sb = _depth_to_z(ground_elev, scr_bot, vertical_exaggeration)
         z_obs = _depth_to_z(ground_elev, p.observation_depth_m, vertical_exaggeration)
+        z_drop_bot = min(z_obs, z_sb) if has_explicit_screen else z_obs
         pz_meshes[p.piezometer_id] = {
-            "casing": _build_cylinder_mesh_coords(p.x_m, p.y_m, pz_radius, z_st, z_g, n_sides=8),
-            "screen": _build_cylinder_mesh_coords(p.x_m, p.y_m, pz_radius * 1.25, z_sb, z_st, n_sides=8),
+            "screen": _build_cylinder_mesh_coords(p.x_m, p.y_m, pz_radius * 1.20, z_sb, z_st, n_sides=8) if has_explicit_screen else None,
+            "has_screen": has_explicit_screen,
             "scr_top": scr_top,
             "scr_bot": scr_bot,
             "z_obs": z_obs,
+            "z_drop_bot": z_drop_bot,
             "z_g": z_g,
         }
 
@@ -292,11 +313,11 @@ def _site_extent(observable_context: ObservableSimulationContext, field: Hydraul
 
 def _camera_eye_for_preset(preset: str) -> dict[str, float]:
     if preset == "top_down":
-        return {"x": 0.0, "y": -0.01, "z": 2.45}
+        return {"x": 0.0, "y": -0.01, "z": 2.30}
     if preset == "cross_section":
-        return {"x": 0.0, "y": -2.35, "z": 0.22}
-    # Balanced isometric angle exposing cutaway interior & all observable wells without clipping
-    return {"x": 1.62, "y": -1.78, "z": 1.05}
+        return {"x": 0.0, "y": -2.15, "z": 0.20}
+    # Slightly closer balanced isometric angle filling frame without clipping cutaway interior
+    return {"x": 1.38, "y": -1.50, "z": 0.94}
 
 
 def _detection_symbol_and_color(state: DetectionState | None) -> tuple[str, str]:
@@ -369,6 +390,10 @@ def build_aquifer_3d_figure(
     latest_detections: dict[str, DetectionOutput] | None = None,
     reconstructed_wells: list[WellConfig] | None = None,
     pump_states: list[dict[str, object]] | None = None,
+    height: int = 680,
+    show_title: bool = True,
+    paper_bgcolor: str | None = None,
+    scene_bgcolor: str | None = None,
 ) -> go.Figure:
     """Build interactive 3D Plotly scene strictly honoring Operational vs. Truth isolation."""
     if mode == "operational":
@@ -423,18 +448,19 @@ def build_aquifer_3d_figure(
                 x=np.array([[gx0, gx1], [gx0, gx1]]),
                 y=np.array([[gy0, gy0], [gy1, gy1]]),
                 z=np.full((2, 2), static_geom["z_ground"], dtype=float),
-                colorscale=[[0, "#6b705c"], [1, "#6b705c"]],
-                opacity=0.14,
+                colorscale=[[0, "#5c694b"], [1, "#5c694b"]],
+                opacity=0.22 if view_style == "cutaway" else 0.10,
                 showscale=False,
                 name="Ground Surface (0 m bgl)",
-                legendgroup="geology",
-                legendgrouptitle_text="Geological Layers",
+                legendgroup="confining_strata",
+                legendgrouptitle_text="Geological & Confining Strata",
                 hovertemplate=f"Ground Surface<br>Elevation: {ground_elev:.1f} m<br>Depth: 0.0 m bgl<extra></extra>",
             )
         )
 
-        stratum_palette = ["#8d99ae", "#5c677d", "#4a4e69", "#6c757d"]
-        eff_strata_op = max(0.10, min(strata_opacity * 1.15, 0.55)) if view_style == "cutaway" else max(0.06, min(strata_opacity * 0.48, 0.22))
+        # Warm earth/brown clay & shale palette starkly separating confining units from water-bearing aquifers
+        stratum_palette = ["#9a7449", "#735536", "#4a3b2c", "#634c38"]
+        eff_strata_op = max(0.28, min(strata_opacity * 1.45, 0.72)) if view_style == "cutaway" else max(0.08, min(strata_opacity * 0.45, 0.22))
         for idx, sb in enumerate(static_geom["strata_blocks"]):
             col = stratum_palette[idx % len(stratum_palette)]
             prisms = sb["cutaway_prisms"] if view_style == "cutaway" else [sb["full_v"]]
@@ -453,13 +479,14 @@ def build_aquifer_3d_figure(
                     opacity=eff_strata_op,
                     name=sb["name"],
                     hovertemplate=hover,
-                    legendgroup="geology",
-                    legendgrouptitle="Geological Layers" if idx == 0 and p_idx == 0 else None,
+                    legendgroup="confining_strata",
+                    legendgrouptitle=None,
                     showlegend=(p_idx == 0),
                 )
 
-        aq_palette = ["#1d4ed8", "#0f766e", "#0369a1"]
-        eff_aq_op = max(0.08, min(strata_opacity * 0.72, 0.30)) if view_style == "cutaway" else max(0.05, min(strata_opacity * 0.35, 0.16))
+        # Crisp cyan-teal Shallow Aquifer vs deep royal-cobalt Deep Aquifer blocks
+        aq_palette = ["#0e7490", "#1e40af", "#0369a1"]
+        eff_aq_op = max(0.30, min(strata_opacity * 1.55, 0.72)) if view_style == "cutaway" else max(0.09, min(strata_opacity * 0.48, 0.24))
         for idx, ab in enumerate(static_geom["aquifer_blocks"]):
             if ab["aquifer_id"] not in active_aq_filter:
                 continue
@@ -477,14 +504,14 @@ def build_aquifer_3d_figure(
                     verts=verts,
                     color=col,
                     opacity=eff_aq_op,
-                    name=f"{ab['name']} (Block)",
+                    name=f"{ab['name']} (Confined Block)",
                     hovertemplate=hover,
-                    legendgroup="geology",
-                    legendgrouptitle=None,
+                    legendgroup="aquifers",
+                    legendgrouptitle="Confined Aquifers" if idx == 0 and p_idx == 0 else None,
                     showlegend=(p_idx == 0),
                 )
 
-    # Permanent non-overlapping geological layer labels along right-back margin (inside scene bounds)
+    # Permanent readable geological labels along back-right edge + interior cutaway callouts
     if show_layer_labels:
         label_x = extent_x[1]
         label_y = extent_y[1]
@@ -492,7 +519,7 @@ def build_aquifer_3d_figure(
         lbl_xs.append(label_x)
         lbl_ys.append(label_y)
         lbl_zs.append(static_geom["z_ground"])
-        lbl_texts.append(f"Ground Surface ({ground_elev:.0f} m)")
+        lbl_texts.append(f"Ground ({ground_elev:.0f} m)")
         for sb in static_geom["strata_blocks"]:
             lbl_xs.append(label_x)
             lbl_ys.append(label_y)
@@ -521,7 +548,13 @@ def build_aquifer_3d_figure(
         )
 
     # 2. Per-aquifer confined potentiometric surfaces & flow vectors (dynamic, never cached)
-    aq_colorscales = ["Viridis", "Cividis", "YlGnBu"]
+    aq_colorscales = [
+        [[0.0, "#083344"], [0.45, "#0891b2"], [0.85, "#22d3ee"], [1.0, "#cffafe"]],
+        [[0.0, "#1e1b4b"], [0.45, "#1d4ed8"], [0.85, "#60a5fa"], [1.0, "#dbeafe"]],
+        "Viridis",
+    ]
+    aq_contour_colors = ["#67e8f9", "#93c5fd", "#a5f3fc"]
+    is_baseline_t0 = latest_telemetry is None
     for idx, aq in enumerate(solved_aquifers):
         if aq.aquifer_id not in active_aq_filter:
             continue
@@ -533,18 +566,31 @@ def build_aquifer_3d_figure(
         y_grid = np.asarray(snap.y_coords_m, dtype=float)
         head_grid = np.asarray(snap.head_m, dtype=float)
         dd_grid = np.asarray(snap.total_drawdown_m, dtype=float)
-        z_surface = head_grid * vertical_exaggeration
 
-        mode_tag = "Operational Expected Head" if mode == "operational" else "Simulation Truth Head"
         use_drawdown = hydraulic_metric == "drawdown"
+        if use_drawdown:
+            # Anchor drawdown cone downward from this aquifer's own confined roof elevation
+            z_aq_roof = _depth_to_z(ground_elev, aq.top_depth_m, vertical_exaggeration)
+            z_surface = z_aq_roof - dd_grid * vertical_exaggeration
+        else:
+            z_surface = head_grid * vertical_exaggeration
+
+        if is_baseline_t0:
+            mode_tag = "Baseline H0 (t = 0)"
+        elif mode == "operational":
+            mode_tag = "Operational Expected"
+        else:
+            mode_tag = "Simulation Truth"
+
         surf_color = dd_grid if use_drawdown else head_grid
-        cscale = "YlOrRd" if use_drawdown else aq_colorscales[idx % len(aq_colorscales)]
-        cb_title = "Drawdown s (m)" if use_drawdown else "Head H (m)"
+        cscale = ("YlOrRd" if idx == 0 else "Plasma") if use_drawdown else aq_colorscales[idx % len(aq_colorscales)]
+        cb_title = f"Drawdown s (m) [{aq.aquifer_id}]" if use_drawdown else f"Head H (m) [{aq.aquifer_id}]"
         metric_line = (
             "Expected Drawdown s: %{surfacecolor:.3f} m"
             if use_drawdown
             else "Potentiometric Head H: %{surfacecolor:.3f} m"
         )
+        cb_y = 0.72 - idx * 0.42
 
         fig.add_trace(
             go.Surface(
@@ -553,15 +599,32 @@ def build_aquifer_3d_figure(
                 z=z_surface,
                 surfacecolor=surf_color,
                 colorscale=cscale,
-                opacity=0.90 if view_style == "hydraulic" else 0.82,
-                colorbar=dict(title=cb_title, x=1.02 + idx * 0.07, thickness=12, len=0.65) if idx == 0 else None,
-                showscale=(idx == 0),
+                opacity=0.84 if view_style == "hydraulic" else (0.64 if idx == 0 else 0.72),
+                contours=dict(
+                    z=dict(
+                        show=True,
+                        usecolormap=False,
+                        color=aq_contour_colors[idx % len(aq_contour_colors)],
+                        highlightcolor="#ffffff",
+                        project=dict(z=False),
+                    )
+                ),
+                colorbar=dict(
+                    title=dict(text=cb_title, font=dict(size=10)),
+                    x=1.01,
+                    y=cb_y,
+                    thickness=8,
+                    len=0.34,
+                    tickfont=dict(size=9),
+                ),
+                showscale=True,
                 name=f"Potentiometric Surface — {aq.name} ({mode_tag})",
                 legendgroup="hydraulics",
-                legendgrouptitle_text="Confined Potentiometric Surfaces" if idx == 0 else None,
+                legendgrouptitle_text="Hydraulic Surfaces" if idx == 0 else None,
                 hovertemplate=(
-                    f"<b>Confined Potentiometric Surface — {aq.name}</b><br>"
-                    f"Source: {mode_tag} (Not an unconfined water table)<br>"
+                    f"<b>Confined Hydraulic Surface — {aq.name}</b><br>"
+                    f"Aquifer Interval: {aq.top_depth_m:.1f}–{aq.bottom_depth_m:.1f} m bgl<br>"
+                    f"Source: {mode_tag} (Confined potentiometric response)<br>"
                     "x: %{x:.1f} m, y: %{y:.1f} m<br>"
                     f"{metric_line}<extra></extra>"
                 ),
@@ -646,69 +709,87 @@ def build_aquifer_3d_figure(
                 scr_col, head_col, sym, tag = "#00f5d4", "#f59e0b", "diamond", "[PUMP ON]"
             else:
                 is_pumping = False
-                pump_status = "QUIESCENT (OFF)"
-                scr_col, head_col, sym, tag = "#38bdf8", "#94a3b8", "square", "[OFF]"
+                had_prior_pump = bool(recon_w and any(ev.rate_m3_per_day > 0.5 for ev in recon_w.schedule))
+                pump_status = "STOPPED / RECOVERING" if (latest_telemetry is not None and had_prior_pump) else "QUIESCENT (OFF)"
+                scr_col = "#38bdf8" if (latest_telemetry is not None and had_prior_pump) else "#64748b"
+                head_col = "#38bdf8" if (latest_telemetry is not None and had_prior_pump) else "#94a3b8"
+                sym = "circle-open" if (latest_telemetry is not None and had_prior_pump) else "square"
+                tag = "[REC]" if (latest_telemetry is not None and had_prior_pump) else "[OFF]"
 
+            well_disp = _short_well_label(w.well_id, w.label)
             flow_text = f"{flow_obs:.2f} m3/d" if flow_obs is not None else "Unavailable"
             wl_text = "Monitored" if w.water_level_monitored else "NOT_APPLICABLE (Unmonitored)"
             recon_rate = recon_w.schedule[-1].rate_m3_per_day if (recon_w is not None and recon_w.schedule) else None
             recon_text = f"{recon_rate:.2f} m3/d" if recon_rate is not None else "N/A"
+            scr_desc = f"{wm['scr_top']:.1f}–{wm['scr_bot']:.1f} m bgl" if wm["has_screen"] else f"Not configured (casing to {wm['penetration_bot']:.1f} m bgl)"
 
             hover_well = (
-                f"<b>Registered Borewell: {w.well_id}</b><br>"
+                f"<b>Registered Borewell: {w.well_id} ({well_disp})</b><br>"
                 f"Label: {w.label}<br>"
                 f"Aquifer: {w_aq}<br>"
-                f"Screen: {wm['scr_top']:.1f}–{wm['scr_bot']:.1f} m bgl<br>"
+                f"Screen: {scr_desc}<br>"
                 f"Observable Status: {pump_status}<br>"
                 f"Measured Flow: {flow_text} (Reconstructed: {recon_text})<br>"
                 f"Water-Level Monitoring: {wl_text}<br>"
                 "<i>Note: Casing diameter is schematic for 3D visibility.</i>"
             )
 
-            # Cylindrical casing
+            # Cylindrical casing (bright silver/slate extending strictly to configured aquifer depth)
             cx, cy, cz, ci, cj, ck = wm["casing"]
             fig.add_trace(
                 go.Mesh3d(
                     x=cx, y=cy, z=cz, i=ci, j=cj, k=ck,
-                    color="#64748b",
-                    opacity=0.92,
+                    color="#cbd5e1",
+                    opacity=0.95,
                     flatshading=True,
-                    name=f"Borewell Casing: {w.well_id}",
+                    name=f"Registered Well: {w.well_id} ({w_aq})" if not wm["has_screen"] else f"Borewell Casing: {w.well_id}",
                     legendgroup="wells",
-                    showlegend=False,
+                    legendgrouptitle_text=("Registered Borewells (Schematic)" if (w_idx == 0 and not wm["has_screen"]) else None),
+                    showlegend=(not wm["has_screen"]),
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
-            # Cylindrical screen interval
-            sx, sy, sz, si, sj, sk = wm["screen"]
-            fig.add_trace(
-                go.Mesh3d(
-                    x=sx, y=sy, z=sz, i=si, j=sj, k=sk,
-                    color=scr_col,
-                    opacity=0.98,
-                    flatshading=True,
-                    name=f"Registered Well: {w.well_id} ({w_aq})",
-                    legendgroup="wells",
-                    legendgrouptitle_text="Registered Borewells (Schematic)" if w_idx == 0 else None,
-                    showlegend=True,
-                    hovertemplate=hover_well + "<extra></extra>",
+            # Cylindrical screen interval (rendered only when screen bounds are explicitly configured)
+            if wm["screen"] is not None:
+                sx, sy, sz, si, sj, sk = wm["screen"]
+                fig.add_trace(
+                    go.Mesh3d(
+                        x=sx, y=sy, z=sz, i=si, j=sj, k=sk,
+                        color=scr_col,
+                        opacity=0.98,
+                        flatshading=True,
+                        name=f"Registered Well: {w.well_id} ({w_aq})",
+                        legendgroup="wells",
+                        legendgrouptitle_text="Registered Borewells (Schematic)" if w_idx == 0 else None,
+                        showlegend=True,
+                        hovertemplate=hover_well + "<extra></extra>",
+                    )
                 )
-            )
-            # Surface wellhead cap
+            # Surface cyan wellhead collar
+            collar_col = "#f59e0b" if is_pumping else ("#22d3ee" if not cmd_pending else "#fb923c")
             wx, wy, wz, wi, wj, wk = wm["wellhead"]
             fig.add_trace(
                 go.Mesh3d(
                     x=wx, y=wy, z=wz, i=wi, j=wj, k=wk,
-                    color=head_col,
+                    color=collar_col,
                     opacity=0.98,
                     flatshading=True,
-                    name=f"Wellhead: {w.well_id}",
+                    name=f"Wellhead: {w.well_id} {tag}",
                     legendgroup="wells",
                     showlegend=False,
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
-            # Surface pump symbol + borewell identifier
+            # Surface pump symbol + concise borewell identifier
+            short_txt = (
+                f"{well_disp} [ON]"
+                if is_pumping
+                else (
+                    f"{well_disp} {tag}"
+                    if (cmd_pending or (latest_telemetry is not None and not flow_valid) or tag == "[REC]")
+                    else well_disp
+                )
+            )
             fig.add_trace(
                 go.Scatter3d(
                     x=[w.x_m],
@@ -716,21 +797,21 @@ def build_aquifer_3d_figure(
                     z=[wm["z_top"]],
                     mode="markers+text",
                     marker=dict(
-                        size=7,
-                        color=head_col,
+                        size=8 if is_pumping else 6,
+                        color=collar_col,
                         symbol=sym,
                         line=dict(color="#0f172a", width=1),
                     ),
-                    text=[f"{w.well_id} {tag}"],
+                    text=[short_txt],
                     textposition="top center",
-                    textfont=dict(size=10, color="#fde68a" if is_pumping else "#cbd5e1"),
+                    textfont=dict(size=11, color="#fde68a" if is_pumping else "#f8fafc"),
                     legendgroup="wells",
                     showlegend=False,
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
 
-    # 4. Observation Piezometers (Visually Distinct from Borewells)
+    # 4. Observation Piezometers (Visually Distinct Amber Dashed Drops from Borewells)
     if show_piezometers:
         for p_idx, p in enumerate(observable_context.piezometers):
             p_aq = p.aquifer_layer_id or aq_cfg.default_aquifer_id
@@ -742,12 +823,12 @@ def build_aquifer_3d_figure(
             det_out = latest_detections.get(p.piezometer_id) if latest_detections else None
             det_state = det_out.state if det_out is not None else None
 
-            obs_head_str = "UNAVAILABLE"
+            obs_head_str = "UNAVAILABLE (Pre-simulation t = 0)" if latest_telemetry is None else "UNAVAILABLE"
             obs_head_val: float | None = None
-            exp_head_str = "UNAVAILABLE"
-            res_str = "UNAVAILABLE"
-            unc_str = "UNAVAILABLE"
-            validity_str = "NO DATA"
+            exp_head_str = "Baseline H0" if latest_telemetry is None else "UNAVAILABLE"
+            res_str = "Not computed (t = 0)" if latest_telemetry is None else "UNAVAILABLE"
+            unc_str = "Not computed (t = 0)" if latest_telemetry is None else "UNAVAILABLE"
+            validity_str = "BASELINE (No telemetry yet)" if latest_telemetry is None else "NO DATA"
             is_valid_meas = False
 
             if latest_telemetry and p.piezometer_id in latest_telemetry.measurements:
@@ -769,17 +850,25 @@ def build_aquifer_3d_figure(
                 if pz_res.residual_uncertainty_m is not None:
                     unc_str = f"±{pz_res.residual_uncertainty_m:.3f} m"
 
-            if latest_telemetry and not is_valid_meas:
+            if latest_telemetry is None:
+                marker_sym, marker_col = "circle", "#f59e0b"
+            elif not is_valid_meas:
                 marker_sym, marker_col = "x", "#b37feb"
             else:
                 marker_sym, marker_col = _detection_symbol_and_color(det_state)
 
             status_str = det_state.value if det_state is not None else "BASELINE / INITIAL"
+            pz_scr_desc = (
+                f"{pm['scr_top']:.1f}–{pm['scr_bot']:.1f} m bgl"
+                if pm["has_screen"]
+                else "Not configured"
+            )
 
             hover_pz = (
                 f"<b>Observation Piezometer: {pz_disp} ({p.piezometer_id})</b><br>"
                 f"Aquifer: {p_aq}<br>"
-                f"Screen: {pm['scr_top']:.1f}–{pm['scr_bot']:.1f} m bgl<br>"
+                f"Observation Depth: {p.observation_depth_m:.1f} m bgl<br>"
+                f"Screen: {pz_scr_desc}<br>"
                 f"Observed Head: {obs_head_str}<br>"
                 f"Expected Head: {exp_head_str}<br>"
                 f"Residual (H_exp - H_obs): {res_str}<br>"
@@ -788,45 +877,51 @@ def build_aquifer_3d_figure(
                 f"Detection Status: {status_str}"
             )
 
-            # Slender observation casing
-            cx, cy, cz, ci, cj, ck = pm["casing"]
-            fig.add_trace(
-                go.Mesh3d(
-                    x=cx, y=cy, z=cz, i=ci, j=cj, k=ck,
-                    color="#cbd5e1",
-                    opacity=0.80,
-                    flatshading=True,
-                    name=f"PZ Casing: {p.piezometer_id}",
-                    legendgroup="piezometers",
-                    showlegend=False,
-                    hovertemplate=hover_pz + "<extra></extra>",
-                )
-            )
-            # Piezometer screen interval
-            sx, sy, sz, si, sj, sk = pm["screen"]
-            fig.add_trace(
-                go.Mesh3d(
-                    x=sx, y=sy, z=sz, i=si, j=sj, k=sk,
-                    color=marker_col,
-                    opacity=0.95,
-                    flatshading=True,
-                    name=f"PZ Screen: {p.piezometer_id}",
-                    legendgroup="piezometers",
-                    showlegend=False,
-                    hovertemplate=hover_pz + "<extra></extra>",
-                )
-            )
-            # Sensor marker at observation depth
+            # Distinct dashed amber vertical piezometer monitoring drop-line
             fig.add_trace(
                 go.Scatter3d(
-                    x=[p.x_m],
-                    y=[p.y_m],
-                    z=[pm["z_obs"]],
+                    x=[p.x_m, p.x_m],
+                    y=[p.y_m, p.y_m],
+                    z=[pm["z_g"], pm["z_drop_bot"]],
+                    mode="lines",
+                    line=dict(color="#f59e0b", width=3, dash="dash"),
+                    name=f"PZ Stem: {p.piezometer_id}",
+                    legendgroup="piezometers",
+                    showlegend=False,
+                    hovertemplate=hover_pz + "<extra></extra>",
+                )
+            )
+            # Piezometer screen interval (rendered ONLY when explicitly configured — never fabricated)
+            if pm["screen"] is not None:
+                sx, sy, sz, si, sj, sk = pm["screen"]
+                fig.add_trace(
+                    go.Mesh3d(
+                        x=sx, y=sy, z=sz, i=si, j=sj, k=sk,
+                        color=marker_col,
+                        opacity=0.92,
+                        flatshading=True,
+                        name=f"PZ Screen: {p.piezometer_id}",
+                        legendgroup="piezometers",
+                        showlegend=False,
+                        hovertemplate=hover_pz + "<extra></extra>",
+                    )
+                )
+            # Surface cap & readable PZ label above ground, plus downhole sensor marker at observation depth
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p.x_m, p.x_m],
+                    y=[p.y_m, p.y_m],
+                    z=[pm["z_g"] + 1.0 * vertical_exaggeration, pm["z_obs"]],
                     mode="markers+text",
-                    marker=dict(size=8, color=marker_col, symbol=marker_sym, line=dict(color="#0f172a", width=1.2)),
-                    text=[pz_disp],
+                    marker=dict(
+                        size=[6, 7],
+                        color=["#f59e0b", marker_col],
+                        symbol=["circle", marker_sym],
+                        line=dict(color="#0f172a", width=1),
+                    ),
+                    text=[pz_disp, ""],
                     textposition="top center",
-                    textfont=dict(size=10, color=marker_col),
+                    textfont=dict(size=10, color="#fbbf24"),
                     name=f"Piezometer: {p.piezometer_id} [{status_str}]",
                     legendgroup="piezometers",
                     legendgrouptitle_text="Observation Piezometers" if p_idx == 0 else None,
@@ -887,13 +982,15 @@ def build_aquifer_3d_figure(
     min_elev = static_geom["z_base"] / max(vertical_exaggeration, 1e-6)
     elev_ticks = np.linspace(min_elev, ground_elev, 5)
     theme_layout = get_plotly_theme_layout()
+    resolved_paper_bg = paper_bgcolor or theme_layout["paper_bgcolor"]
+    resolved_scene_bg = scene_bgcolor or "#0B1220"
     fig.update_layout(
-        title=f"3D Geological & Hydraulic Digital Twin — {mode_title} | VE {vertical_exaggeration:.1f}x",
+        title=(f"3D Geological & Hydraulic Digital Twin — {mode_title} | VE {vertical_exaggeration:.1f}x" if show_title else None),
         uirevision=uirevision_key or camera_preset,
-        paper_bgcolor=theme_layout["paper_bgcolor"],
+        paper_bgcolor=resolved_paper_bg,
         font=theme_layout["font"],
         scene=dict(
-            bgcolor="#0B1220",
+            bgcolor=resolved_scene_bg,
             xaxis=dict(title="Easting X (m)", gridcolor="#26364B", zerolinecolor="#26364B", backgroundcolor="#142033"),
             yaxis=dict(title="Northing Y (m)", gridcolor="#26364B", zerolinecolor="#26364B", backgroundcolor="#142033"),
             zaxis=dict(
@@ -908,16 +1005,17 @@ def build_aquifer_3d_figure(
             aspectmode="manual",
             aspectratio=dict(x=1.25, y=1.25, z=0.82),
         ),
-        margin=dict(l=0, r=0, t=44, b=0),
-        height=680,
+        margin=dict(l=0, r=64, t=(34 if show_title else 4), b=40),
+        height=int(height),
         legend=dict(
-            orientation="v",
+            orientation="h",
             yanchor="top",
-            y=0.98,
+            y=-0.02,
             xanchor="left",
-            x=0.01,
-            bgcolor="rgba(15, 23, 42, 0.72)",
-            font=dict(size=10),
+            x=0.0,
+            bgcolor="rgba(15, 23, 42, 0.78)",
+            font=dict(size=9),
+            itemsizing="constant",
             groupclick="toggleitem",
         ),
     )

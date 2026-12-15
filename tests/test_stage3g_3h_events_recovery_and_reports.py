@@ -25,12 +25,11 @@ APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 def test_stage3g_3h_empty_history_apptest() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=60).run()
     assert not at.exception
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    at.radio(key="aquatrace_monitoring_nav").set_value("Operational Events").run()
+    at.sidebar.button(key="nav_btn_Events").click().run()
     assert "No Operational Events Yet" in "\n".join(m.value for m in at.markdown)
-    at.radio(key="aquatrace_monitoring_nav").set_value("Recovery Monitoring").run()
+    at.sidebar.button(key="nav_btn_Recovery").click().run()
     assert "Recovery Monitoring Awaiting Steps" in "\n".join(m.value for m in at.markdown)
-    at.radio(key="aquatrace_monitoring_nav").set_value("Evidence Reports").run()
+    at.sidebar.button(key="nav_btn_Reports").click().run()
     assert "No Reportable History" in "\n".join(m.value for m in at.markdown)
 
 
@@ -147,12 +146,11 @@ def test_stage3g_3h_apptest_events_recovery_reports_and_reset() -> None:
 
     ctrl: DigitalTwinController = at.session_state["aquatrace_controller"]
     assert len(ctrl.telemetry_frames) == 10
-    at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-    at.radio(key="aquatrace_monitoring_nav").set_value("Evidence Reports").run()
+    at.sidebar.button(key="nav_btn_Reports").click().run()
     assert "PROVISIONAL (SIMULATION IN PROGRESS)" in "\n".join(m.value for m in at.markdown)
 
     # Event selection & passive rerun must not duplicate events or advance time
-    at.radio(key="aquatrace_monitoring_nav").set_value("Operational Events").run()
+    at.sidebar.button(key="nav_btn_Events").click().run()
     ev_count_before = len(ctrl.get_operational_events(include_milestones=True))
     first_ev_id = ctrl.get_operational_events(include_milestones=True)[0].event_id
     at.selectbox(key="ev_select_S14").set_value(first_ev_id).run()

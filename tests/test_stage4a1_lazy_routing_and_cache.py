@@ -52,40 +52,39 @@ def test_stage4a1_lazy_routing_spies_inactive_builders_not_called() -> None:
         ctrl_id = id(ctrl)
         t_before = ctrl.session.clock.current_time_days
 
-        # Overview active: 0 3D, 0 report exporter, 0 sandbox evaluation calls
+        # Overview active: 1 operational 3D call (mode="operational", truth_config=None), 0 exporter, 0 sandbox evaluation calls
         counts = {k: 0 for k in counts}
         at.run()
         assert not at.exception
-        assert counts == {"3d": 0, "json": 0, "eval": 0}
+        assert counts == {"3d": 1, "json": 0, "eval": 0}
 
         # Digital Twin active: 1 operational 3D call, 0 exporter, 0 sandbox eval
         counts = {k: 0 for k in counts}
-        at.radio(key="aquatrace_primary_nav").set_value("Digital Twin").run()
+        at.sidebar.button(key="nav_btn_Digital Twin").click().run()
         assert not at.exception
         assert counts == {"3d": 1, "json": 0, "eval": 0}
 
-        # Monitoring & Intelligence -> Evidence Reports active: exporter called once, 0 3D, 0 sandbox eval
+        # Reports active: exporter called once, 0 3D, 0 sandbox eval
         counts = {k: 0 for k in counts}
-        at.radio(key="aquatrace_primary_nav").set_value("Monitoring & Intelligence").run()
-        at.radio(key="aquatrace_monitoring_nav").set_value("Evidence Reports").run()
+        at.sidebar.button(key="nav_btn_Reports").click().run()
         assert not at.exception
         assert counts["3d"] == 0 and counts["eval"] == 0 and counts["json"] == 1
 
-        # Passive rerun on Evidence Reports hits cache (0 new export_operational_event_json calls)
+        # Passive rerun on Reports hits cache (0 new export_operational_event_json calls)
         counts = {k: 0 for k in counts}
         at.run()
         assert counts["json"] == 0
 
-        # Simulation Sandbox active: 1 truth 3D + 1 post-hoc eval
+        # Sandbox active: 1 truth 3D + 1 post-hoc eval
         counts = {k: 0 for k in counts}
-        at.radio(key="aquatrace_primary_nav").set_value("Simulation Sandbox").run()
+        at.sidebar.button(key="nav_btn_Sandbox").click().run()
         assert not at.exception
         assert counts["3d"] == 1 and counts["eval"] == 1
 
         # Controller identity, time, and selected view persisted across navigation
         assert id(at.session_state["aquatrace_controller"]) == ctrl_id
         assert ctrl.session.clock.current_time_days == t_before
-        assert at.session_state["aquatrace_primary_nav"] == "Simulation Sandbox"
+        assert at.session_state["aquatrace_active_page"] == "Sandbox"
 
 
 def test_stage4a1_observable_df_cache_invalidation_isolation_and_passive_reports() -> None:
