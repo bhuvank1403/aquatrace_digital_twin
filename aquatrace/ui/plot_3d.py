@@ -394,6 +394,10 @@ def build_aquifer_3d_figure(
     show_title: bool = True,
     paper_bgcolor: str | None = None,
     scene_bgcolor: str | None = None,
+    highlight_well_id: str | None = None,
+    flow_step_phase: int = 0,
+    simplify_legend: bool = False,
+    show_colorbar: bool = True,
 ) -> go.Figure:
     """Build interactive 3D Plotly scene strictly honoring Operational vs. Truth isolation."""
     if mode == "operational":
@@ -453,7 +457,8 @@ def build_aquifer_3d_figure(
                 showscale=False,
                 name="Ground Surface (0 m bgl)",
                 legendgroup="confining_strata",
-                legendgrouptitle_text="Geological & Confining Strata",
+                legendgrouptitle_text=None if simplify_legend else "Geological & Confining Strata",
+                showlegend=(not simplify_legend),
                 hovertemplate=f"Ground Surface<br>Elevation: {ground_elev:.1f} m<br>Depth: 0.0 m bgl<extra></extra>",
             )
         )
@@ -477,11 +482,11 @@ def build_aquifer_3d_figure(
                     verts=verts,
                     color=col,
                     opacity=eff_strata_op,
-                    name=sb["name"],
+                    name="Soil & Confining Layers" if simplify_legend else sb["name"],
                     hovertemplate=hover,
                     legendgroup="confining_strata",
                     legendgrouptitle=None,
-                    showlegend=(p_idx == 0),
+                    showlegend=(idx == 0 and p_idx == 0) if simplify_legend else (p_idx == 0),
                 )
 
         # Crisp cyan-teal Shallow Aquifer vs deep royal-cobalt Deep Aquifer blocks
@@ -504,11 +509,11 @@ def build_aquifer_3d_figure(
                     verts=verts,
                     color=col,
                     opacity=eff_aq_op,
-                    name=f"{ab['name']} (Confined Block)",
+                    name="Confined Aquifers" if simplify_legend else f"{ab['name']} (Confined Block)",
                     hovertemplate=hover,
                     legendgroup="aquifers",
-                    legendgrouptitle="Confined Aquifers" if idx == 0 and p_idx == 0 else None,
-                    showlegend=(p_idx == 0),
+                    legendgrouptitle=None if simplify_legend else ("Confined Aquifers" if idx == 0 and p_idx == 0 else None),
+                    showlegend=(idx == 0 and p_idx == 0) if simplify_legend else (p_idx == 0),
                 )
 
     # Permanent readable geological labels along back-right edge + interior cutaway callouts
@@ -609,29 +614,30 @@ def build_aquifer_3d_figure(
                         project=dict(z=False),
                     )
                 ),
-                colorbar=dict(
-                    title=dict(text=cb_title, font=dict(size=10)),
-                    x=1.01,
-                    y=cb_y,
-                    thickness=8,
-                    len=0.34,
-                    tickfont=dict(size=9),
-                ),
-                showscale=True,
-                name=f"Potentiometric Surface — {aq.name} ({mode_tag})",
-                legendgroup="hydraulics",
-                legendgrouptitle_text="Hydraulic Surfaces" if idx == 0 else None,
-                hovertemplate=(
-                    f"<b>Confined Hydraulic Surface — {aq.name}</b><br>"
-                    f"Aquifer Interval: {aq.top_depth_m:.1f}–{aq.bottom_depth_m:.1f} m bgl<br>"
-                    f"Source: {mode_tag} (Confined potentiometric response)<br>"
-                    "x: %{x:.1f} m, y: %{y:.1f} m<br>"
-                    f"{metric_line}<extra></extra>"
-                ),
+                    colorbar=dict(
+                        title=dict(text=cb_title, font=dict(size=10)),
+                        x=1.01,
+                        y=cb_y,
+                        thickness=8,
+                        len=0.34,
+                        tickfont=dict(size=9),
+                    ),
+                    showscale=show_colorbar,
+                    name=(f"{aq.name} Water Level" if simplify_legend else f"Potentiometric Surface — {aq.name} ({mode_tag})"),
+                    legendgroup="hydraulics",
+                    legendgrouptitle_text=None if simplify_legend else ("Hydraulic Surfaces" if idx == 0 else None),
+                    showlegend=(not simplify_legend),
+                    hovertemplate=(
+                        f"<b>Confined Hydraulic Surface — {aq.name}</b><br>"
+                        f"Aquifer Interval: {aq.top_depth_m:.1f}–{aq.bottom_depth_m:.1f} m bgl<br>"
+                        f"Source: {mode_tag} (Confined potentiometric response)<br>"
+                        "x: %{x:.1f} m, y: %{y:.1f} m<br>"
+                        f"{metric_line}<extra></extra>"
+                    ),
+                )
             )
-        )
 
-        # Darcy flux / pore velocity vectors
+        # Darcy flux / pore velocity vectors — visible directional flow inside the aquifer driven strictly by solved gradients
         if show_darcy_flux or show_pore_velocity:
             vx_grid = np.asarray(snap.darcy_flux_x_m_per_day, dtype=float)
             vy_grid = np.asarray(snap.darcy_flux_y_m_per_day, dtype=float)
@@ -643,38 +649,104 @@ def build_aquifer_3d_figure(
                 label_prefix = f"Avg Pore Velocity v = q/n_e (n_e={aq_cfg.effective_porosity:.2f})"
                 color = "#fb923c"
 
-            step = max(1, len(x_grid) // 8)
+            step = max(1, len(x_grid) // 5)
             xs_sub = x_grid[::step]
             ys_sub = y_grid[::step]
             xx, yy = np.meshgrid(xs_sub, ys_sub)
             uu = vx_grid[::step, ::step]
             vv = vy_grid[::step, ::step]
-            zz = z_surface[::step, ::step]
+            if show_illustrative_layers and view_style != "hydraulic":
+                z_flow_base = np.full_like(xx, _depth_to_z(ground_elev, 0.5 * (aq.top_depth_m + aq.bottom_depth_m), vertical_exaggeration), dtype=float)
+            else:
+                z_flow_base = z_surface[::step, ::step] + 0.25 * vertical_exaggeration
 
             mag = np.sqrt(uu ** 2 + vv ** 2)
             max_mag = float(np.max(mag)) if mag.size else 0.0
             if max_mag > 1e-9:
-                scale = 45.0 / max_mag
+                span_ref = max(extent_x[1] - extent_x[0], extent_y[1] - extent_y[0], 100.0)
+                arrow_len = 0.14 * span_ref
+                # Scale arrow length proportionally by normalized speed (clamped to keep tiny far-field readable)
                 qx, qy, qz = [], [], []
+                cone_x, cone_y, cone_z, cone_u, cone_v, cone_w = [], [], [], [], [], []
+                bead_x, bead_y, bead_z = [], [], []
+                phase_a = ((int(flow_step_phase) % 6) + 0.5) / 6.0
+                phase_b = (phase_a + 0.5) % 1.0
+
                 for r in range(xx.shape[0]):
                     for c in range(xx.shape[1]):
-                        if mag[r, c] > 1e-9:
-                            qx.extend([float(xx[r, c]), float(xx[r, c] + uu[r, c] * scale), None])
-                            qy.extend([float(yy[r, c]), float(yy[r, c] + vv[r, c] * scale), None])
-                            qz.extend([float(zz[r, c]), float(zz[r, c]), None])
+                        m_rc = float(mag[r, c])
+                        if m_rc <= 1e-9:
+                            continue
+                        norm_ratio = min(1.0, max(0.28, m_rc / max_mag))
+                        dx = float(uu[r, c] / m_rc) * arrow_len * norm_ratio
+                        dy = float(vv[r, c] / m_rc) * arrow_len * norm_ratio
+                        x_s = float(xx[r, c])
+                        y_s = float(yy[r, c])
+                        z_s = float(z_flow_base[r, c])
+                        x_e = x_s + dx
+                        y_e = y_s + dy
+                        qx.extend([x_s, x_e, None])
+                        qy.extend([y_s, y_e, None])
+                        qz.extend([z_s, z_s, None])
+                        cone_x.append(x_e)
+                        cone_y.append(y_e)
+                        cone_z.append(z_s)
+                        cone_u.append(dx)
+                        cone_v.append(dy)
+                        cone_w.append(0.0)
+                        for ph in (phase_a, phase_b):
+                            bead_x.append(x_s + dx * ph)
+                            bead_y.append(y_s + dy * ph)
+                            bead_z.append(z_s)
+
                 fig.add_trace(
                     go.Scatter3d(
                         x=qx,
                         y=qy,
                         z=qz,
                         mode="lines",
-                        line=dict(color=color, width=2.5),
-                        name=f"{label_prefix} ({aq.aquifer_id})",
+                        line=dict(color=color, width=3.2),
+                        name=("Groundwater Flow" if simplify_legend else f"{label_prefix} ({aq.aquifer_id})"),
                         legendgroup="vectors",
-                        legendgrouptitle_text="Flow Vectors" if idx == 0 else None,
+                        legendgrouptitle_text=None if simplify_legend else ("Flow Vectors" if idx == 0 else None),
+                        showlegend=(not simplify_legend or idx == 0),
                         hoverinfo="name",
                     )
                 )
+                if cone_x:
+                    fig.add_trace(
+                        go.Cone(
+                            x=cone_x,
+                            y=cone_y,
+                            z=cone_z,
+                            u=cone_u,
+                            v=cone_v,
+                            w=cone_w,
+                            sizemode="absolute",
+                            sizeref=max(8.5, 0.055 * span_ref),
+                            anchor="tip",
+                            colorscale=[[0.0, color], [1.0, "#a5f3fc" if color == "#38bdf8" else "#fed7aa"]],
+                            showscale=False,
+                            name=f"Flow Direction ({aq.aquifer_id})",
+                            legendgroup="vectors",
+                            showlegend=False,
+                            hovertemplate=f"<b>Groundwater Flow ({aq.name})</b><br>Direction toward active hydraulic sink<extra></extra>",
+                        )
+                    )
+                if bead_x:
+                    fig.add_trace(
+                        go.Scatter3d(
+                            x=bead_x,
+                            y=bead_y,
+                            z=bead_z,
+                            mode="markers",
+                            marker=dict(size=3.5, color="#e0f2fe" if color == "#38bdf8" else "#ffedd5", opacity=0.92),
+                            name=f"Flow Parcels ({aq.aquifer_id})",
+                            legendgroup="vectors",
+                            showlegend=False,
+                            hoverinfo="skip",
+                        )
+                    )
 
     recon_map = {w.well_id: w for w in (reconstructed_wells or [])}
     pump_state_map = {str(ps["well_id"]): ps for ps in (pump_states or [])}
@@ -744,8 +816,8 @@ def build_aquifer_3d_figure(
                     flatshading=True,
                     name=f"Registered Well: {w.well_id} ({w_aq})" if not wm["has_screen"] else f"Borewell Casing: {w.well_id}",
                     legendgroup="wells",
-                    legendgrouptitle_text=("Registered Borewells (Schematic)" if (w_idx == 0 and not wm["has_screen"]) else None),
-                    showlegend=(not wm["has_screen"]),
+                    legendgrouptitle_text=None if simplify_legend else ("Registered Borewells (Schematic)" if (w_idx == 0 and not wm["has_screen"]) else None),
+                    showlegend=((w_idx == 0) if simplify_legend else (not wm["has_screen"])) if not wm["has_screen"] else False,
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
@@ -758,15 +830,16 @@ def build_aquifer_3d_figure(
                         color=scr_col,
                         opacity=0.98,
                         flatshading=True,
-                        name=f"Registered Well: {w.well_id} ({w_aq})",
+                        name="Registered Borewells" if simplify_legend else f"Registered Well: {w.well_id} ({w_aq})",
                         legendgroup="wells",
-                        legendgrouptitle_text="Registered Borewells (Schematic)" if w_idx == 0 else None,
-                        showlegend=True,
+                        legendgrouptitle_text=None if simplify_legend else ("Registered Borewells (Schematic)" if w_idx == 0 else None),
+                        showlegend=(w_idx == 0) if simplify_legend else True,
                         hovertemplate=hover_well + "<extra></extra>",
                     )
                 )
-            # Surface cyan wellhead collar
-            collar_col = "#f59e0b" if is_pumping else ("#22d3ee" if not cmd_pending else "#fb923c")
+            # Surface cyan/amber wellhead collar
+            is_selected_well = highlight_well_id is not None and w.well_id == highlight_well_id
+            collar_col = "#f59e0b" if is_pumping else ("#38bdf8" if is_selected_well else ("#22d3ee" if not cmd_pending else "#fb923c"))
             wx, wy, wz, wi, wj, wk = wm["wellhead"]
             fig.add_trace(
                 go.Mesh3d(
@@ -780,7 +853,7 @@ def build_aquifer_3d_figure(
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
-            # Surface pump symbol + concise borewell identifier
+            # Surface pump symbol + concise borewell identifier (+ optional selection halo)
             short_txt = (
                 f"{well_disp} [ON]"
                 if is_pumping
@@ -790,6 +863,25 @@ def build_aquifer_3d_figure(
                     else well_disp
                 )
             )
+            if is_selected_well:
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=[w.x_m],
+                        y=[w.y_m],
+                        z=[wm["z_top"]],
+                        mode="markers",
+                        marker=dict(
+                            size=14,
+                            color="rgba(56, 189, 248, 0.25)",
+                            symbol="circle-open",
+                            line=dict(color="#38bdf8", width=3.5),
+                        ),
+                        name=f"Selected Borewell: {well_disp}",
+                        legendgroup="wells",
+                        showlegend=False,
+                        hoverinfo="skip",
+                    )
+                )
             fig.add_trace(
                 go.Scatter3d(
                     x=[w.x_m],
@@ -797,14 +889,14 @@ def build_aquifer_3d_figure(
                     z=[wm["z_top"]],
                     mode="markers+text",
                     marker=dict(
-                        size=8 if is_pumping else 6,
+                        size=9 if (is_pumping or is_selected_well) else 6,
                         color=collar_col,
                         symbol=sym,
-                        line=dict(color="#0f172a", width=1),
+                        line=dict(color="#38bdf8" if is_selected_well else "#0f172a", width=2 if is_selected_well else 1),
                     ),
                     text=[short_txt],
                     textposition="top center",
-                    textfont=dict(size=11, color="#fde68a" if is_pumping else "#f8fafc"),
+                    textfont=dict(size=12 if is_selected_well else 11, color="#38bdf8" if is_selected_well else ("#fde68a" if is_pumping else "#f8fafc")),
                     legendgroup="wells",
                     showlegend=False,
                     hovertemplate=hover_well + "<extra></extra>",
@@ -922,10 +1014,10 @@ def build_aquifer_3d_figure(
                     text=[pz_disp, ""],
                     textposition="top center",
                     textfont=dict(size=10, color="#fbbf24"),
-                    name=f"Piezometer: {p.piezometer_id} [{status_str}]",
+                    name="Piezometers" if simplify_legend else f"Piezometer: {p.piezometer_id} [{status_str}]",
                     legendgroup="piezometers",
-                    legendgrouptitle_text="Observation Piezometers" if p_idx == 0 else None,
-                    showlegend=True,
+                    legendgrouptitle_text=None if simplify_legend else ("Observation Piezometers" if p_idx == 0 else None),
+                    showlegend=(p_idx == 0) if simplify_legend else True,
                     hovertemplate=hover_pz + "<extra></extra>",
                 )
             )
@@ -1005,7 +1097,7 @@ def build_aquifer_3d_figure(
             aspectmode="manual",
             aspectratio=dict(x=1.25, y=1.25, z=0.82),
         ),
-        margin=dict(l=0, r=64, t=(34 if show_title else 4), b=40),
+        margin=dict(l=0, r=(20 if (not show_colorbar or simplify_legend) else 64), t=(34 if show_title else 4), b=(28 if simplify_legend else 40)),
         height=int(height),
         legend=dict(
             orientation="h",

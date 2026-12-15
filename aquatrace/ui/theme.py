@@ -81,8 +81,8 @@ def inject_global_theme_css() -> None:
 [data-testid="stSidebar"] {{
     background-color: {c["bg"]} !important;
     border-right: 1px solid {c["border"]};
-    min-width: 224px !important;
-    max-width: 244px !important;
+    min-width: 242px !important;
+    max-width: 256px !important;
 }}
 
 [data-testid="stSidebar"] > div:first-child {{
@@ -169,11 +169,12 @@ def inject_global_theme_css() -> None:
     align-items: center !important;
     justify-content: flex-start !important;
     text-align: left !important;
-    gap: 7px !important;
-    padding: 0.24rem 0.6rem !important;
+    white-space: nowrap !important;
+    gap: 6px !important;
+    padding: 0.24rem 0.55rem !important;
     min-height: 1.78rem !important;
     border-radius: 6px !important;
-    font-size: 13px !important;
+    font-size: 12.5px !important;
     font-weight: 500 !important;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }}
@@ -229,28 +230,81 @@ def inject_global_theme_css() -> None:
     display: grid;
     grid-template-columns: repeat(3, minmax(135px, 1fr));
     gap: 10px;
-    margin: 6px 0 8px 0;
+    margin: 4px 0 6px 0;
 }}
 
 .aq-overview-kpi-card {{
     background: {c["panel"]};
     border: 1px solid {c["border"]};
     border-radius: 8px;
-    padding: 8px 14px;
+    padding: 6px 12px;
 }}
 
 .aq-overview-kpi-label {{
     font-size: 11px;
     color: {c["muted"]};
     font-weight: 500;
-    margin-bottom: 3px;
+    margin-bottom: 2px;
 }}
 
 .aq-overview-kpi-value {{
-    font-size: 22px;
+    font-size: 20px;
     font-weight: 700;
     color: {c["text"]};
     line-height: 1.08;
+}}
+
+.aq-panel-section-title {{
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: {c["text"]};
+    margin-bottom: 6px;
+}}
+
+.aq-inline-status-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 4px 0 6px 0;
+}}
+
+.aq-inline-flow {{
+    font-size: 12px;
+    color: {c["text"]};
+}}
+
+.aq-live-metrics-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+    gap: 6px;
+    margin: 4px 0 6px 0;
+}}
+
+.aq-live-metric {{
+    background: rgba(15, 25, 42, 0.72);
+    border: 1px solid {c["border"]};
+    border-radius: 6px;
+    padding: 5px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow: hidden;
+}}
+
+.aq-live-k {{
+    font-size: 10px;
+    color: {c["muted"]};
+}}
+
+.aq-live-v {{
+    font-size: 13px;
+    font-weight: 600;
+    color: {c["text"]};
+    line-height: 1.15;
 }}
 
 .aq-twin-frame-header {{
@@ -271,7 +325,21 @@ def inject_global_theme_css() -> None:
     color: {c["muted"]};
 }}
 
+@media (max-width: 1024px) {{
+    div[data-testid="stHorizontalBlock"]:has(.aq-twin-frame-header) {{
+        flex-direction: column !important;
+    }}
+    div[data-testid="stHorizontalBlock"]:has(.aq-twin-frame-header) > div[data-testid="stColumn"] {{
+        width: 100% !important;
+        min-width: 100% !important;
+        flex: 1 1 100% !important;
+    }}
+}}
+
 @media (max-width: 960px) {{
+    .aq-topbar-status {{
+        padding-left: 36px;
+    }}
     .block-container {{
         padding-left: {s["md"]};
         padding-right: {s["md"]};

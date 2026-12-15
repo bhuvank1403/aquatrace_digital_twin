@@ -28,6 +28,7 @@ from aquatrace.ui.charts import (
     build_fingerprint_figure,
     build_flow_telemetry_figure,
     build_head_comparison_figure,
+    build_live_pz_trend_figure,
     build_multi_pz_head_comparison_figure,
     build_multi_pz_residual_comparison_figure,
     build_operational_event_timeline_figure,
@@ -51,9 +52,13 @@ from aquatrace.ui.controls import (
     clear_dynamic_ui_state,
     format_flow_rate,
     get_simulation_status_label,
+    is_presentation_mode,
+    toggle_presentation_mode,
 )
 from aquatrace.ui.plot_3d import build_aquifer_3d_figure
 from aquatrace.ui.state import DigitalTwinController
+
+_DEMO_MAX_RATE_M3_PER_DAY = 5000.0
 
 
 def _observable_dataframe(ctrl: DigitalTwinController) -> pd.DataFrame:
@@ -85,12 +90,30 @@ def _resolve_3d_fields(ctrl: DigitalTwinController, solved_aqs, mode: str, step_
     return fields
 
 
+def _friendly_recovery_label(latest_rec, has_telemetry: bool) -> str:
+    if latest_rec is None:
+        return "Standby (t = 0)" if not has_telemetry else "Monitoring"
+    phase = latest_rec.phase.value
+    if phase in ("RESTING", "PRE_PUMPING", "NOT_RECOVERING"):
+        return "Monitoring" if has_telemetry else "Standby (t = 0)"
+    if phase in ("ACTIVE_DRAWDOWN", "PUMPING"):
+        return "Active Drawdown"
+    if phase == "RECOVERING":
+        if latest_rec.recovery_percentage is not None:
+            return f"Recovering ({latest_rec.recovery_percentage:.0f}%)"
+        return "Recovering"
+    if phase == "RECOVERED":
+        return "Recovered"
+    return phase.replace("_", " ").title()
+
+
 def render_overview_view(ctrl: DigitalTwinController, flow_unit: str, hist_idx: int = -1) -> None:
-    """Reference-driven Groundwater Overview: dynamic environment summary, 3 KPIs, and operational 3D twin."""
+    """Unified presentation-first Groundwater Monitoring Environment (75% 3D environment / 25% controls & live monitoring)."""
     solved_aqs = ctrl.observable_context.aquifer.get_solved_aquifers()
     n_aquifers = len(solved_aqs)
     n_reg_wells = len(ctrl.observable_context.monitored_wells)
     n_piezometers = len(ctrl.observable_context.piezometers)
+    pres_mode = is_presentation_mode()
 
     if n_aquifers == 1:
         env_subtitle = "Single-aquifer monitoring environment"
@@ -101,15 +124,28 @@ def render_overview_view(ctrl: DigitalTwinController, flow_unit: str, hist_idx: 
 
     sim_status = get_simulation_status_label(ctrl, is_playing=bool(st.session_state.get("aquatrace_is_playing", False)))
     t_now = ctrl.session.clock.current_time_days
-    overview_sub = f"{env_subtitle} · {ctrl.scenario_id} · {sim_status} · t = {t_now:.4f} d"
+    overview_sub = f"Groundwater Overview · {env_subtitle} · {ctrl.scenario_id} · {sim_status} · t = {t_now:.4f} d"
 
-    st.markdown(
-        f'<div style="margin-bottom:4px;">'
-        f'<div class="aq-page-heading">Groundwater Overview</div>'
-        f'<div class="aq-subtitle">{html.escape(overview_sub)}</div>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
+    hdr_title_col, hdr_btn_col = st.columns([4.1, 1.6], vertical_alignment="center")
+    with hdr_title_col:
+        st.markdown(
+            f'<div style="margin-bottom:2px;">'
+            f'<div class="aq-page-heading">Groundwater Monitoring Environment</div>'
+            f'<div class="aq-subtitle">{html.escape(overview_sub)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
+    with hdr_btn_col:
+        if st.button(
+            "Exit Presentation" if pres_mode else "Presentation Mode",
+            icon=":material/close_fullscreen:" if pres_mode else ":material/present_to_all:",
+            type="primary" if pres_mode else "secondary",
+            key="btn_overview_presentation",
+            width="stretch",
+            help="Toggle streamlined full-focus presentation layout.",
+        ):
+            toggle_presentation_mode()
+            st.rerun(scope="app")
 
     st.markdown(
         f'<div class="aq-overview-kpi-grid">'
@@ -131,50 +167,247 @@ def render_overview_view(ctrl: DigitalTwinController, flow_unit: str, hist_idx: 
     latest_det = ctrl.detection_frames[step_i] if 0 <= step_i < len(ctrl.detection_frames) else None
     recon_wells = ctrl.reconstructed_well_history[step_i] if 0 <= step_i < len(ctrl.reconstructed_well_history) else None
     is_latest = (not ctrl.telemetry_frames) or (step_i == len(ctrl.telemetry_frames) - 1)
-    pump_states = ctrl.get_registered_pump_states() if is_latest else None
+    pump_states = ctrl.get_registered_pump_states() if is_latest else ctrl.get_registered_pump_states()
 
-    with st.container(border=True):
-        hdr_l, hdr_r = st.columns([11, 1])
-        hdr_l.markdown(
-            '<div class="aq-twin-frame-header">'
-            '<span class="aq-twin-frame-title">Subsurface Digital Twin</span>'
-            '</div>',
-            unsafe_allow_html=True,
-        )
-        hdr_r.button(
-            "",
-            icon=":material/open_in_full:",
-            type="tertiary",
-            key="btn_overview_open_3d",
-            help="Open Digital Twin workspace",
-            on_click=_open_digital_twin_page,
-        )
+    well_ids = [str(ps["well_id"]) for ps in pump_states]
+    selected_well_key = f"ov_selected_well_{ctrl.scenario_id}"
+    default_well = st.session_state.get(selected_well_key)
+    if default_well not in well_ids:
+        default_well = well_ids[0] if well_ids else None
+    selected_well_id: str | None = default_well
 
-        fig_overview = build_aquifer_3d_figure(
-            field=next(iter(aquifer_fields.values()), None),
-            mode="operational",
-            observable_context=ctrl.observable_context,
-            truth_config=None,
-            show_darcy_flux=False,
-            strata_opacity=0.45,
-            aquifer_fields=aquifer_fields,
-            camera_preset="default",
-            view_style="cutaway",
-            show_layer_labels=True,
-            uirevision_key=f"overview_twin:{ctrl.scenario_id}",
-            latest_telemetry=latest_tel,
-            latest_residuals=latest_res,
-            latest_detections=latest_det,
-            reconstructed_wells=recon_wells,
-            pump_states=pump_states,
-            height=500,
-            show_title=False,
-            paper_bgcolor="#142033",
-            scene_bgcolor="#142033",
-        )
-        render_persistent_plotly_chart(fig_overview, key="overview_subsurface_3d", height=500)
+    main_3d_col, main_ctrl_col = st.columns([3.0, 1.08], gap="medium")
 
-    if ctrl.telemetry_frames:
+    with main_ctrl_col:
+        # 1. Operational Pump Controls (strictly registered wells — never Layer A hidden wells)
+        with st.container(border=True):
+            st.markdown('<div class="aq-panel-section-title">Pump Controls</div>', unsafe_allow_html=True)
+            cmd_fb = st.session_state.pop("aquatrace_cmd_feedback", None)
+            if cmd_fb:
+                st.success(cmd_fb)
+
+            if not pump_states:
+                st.caption("No registered borewells configured in this scenario.")
+            else:
+                well_label_map = {str(ps["well_id"]): f"{ps['label']} ({ps['well_id']})" for ps in pump_states}
+                w_idx = well_ids.index(selected_well_id) if selected_well_id in well_ids else 0
+                selected_well_id = st.selectbox(
+                    "Borewell",
+                    options=well_ids,
+                    index=w_idx,
+                    format_func=lambda wid: well_label_map.get(wid, wid),
+                    key=selected_well_key,
+                    help="Selecting a borewell highlights it directly in the 3D groundwater environment.",
+                )
+                sel_ps = next(ps for ps in pump_states if str(ps["well_id"]) == selected_well_id)
+                op_status = str(sel_ps.get("operational_status", "INITIALIZED"))
+                req_on = bool(sel_ps.get("is_on", False))
+                req_rate = float(sel_ps.get("target_rate_m3_per_day") or 0.0)
+                meas_flow = sel_ps.get("latest_measured_flow_m3_per_day")
+                flow_str = format_flow_rate(float(meas_flow), flow_unit) if meas_flow is not None else "Unavailable"
+
+                if op_status == "CONFIRMED_PUMPING":
+                    st_lbl, st_tone = "PUMP ON (ACTIVE)", "normal"
+                elif op_status == "CONFIRMED_INACTIVE":
+                    st_lbl, st_tone = "PUMP OFF", "neutral"
+                elif op_status == "PENDING_COMMAND":
+                    st_lbl, st_tone = "PENDING STEP", "warning"
+                elif op_status == "UNAVAILABLE_TELEMETRY":
+                    st_lbl, st_tone = "SENSOR UNAVAILABLE", "critical"
+                else:
+                    st_lbl, st_tone = ("SCHEDULED ON" if req_on else "READY (OFF)"), "info"
+
+                st.markdown(
+                    f'<div class="aq-inline-status-row">'
+                    f'{status_pill_html(st_lbl, tone=st_tone, symbol="●")}'
+                    f'<span class="aq-inline-flow">Flow: <b>{html.escape(flow_str)}</b></span>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+                default_rate = req_rate if req_rate > 0.0 else 180.0
+                ov_rate = st.number_input(
+                    "Target Flow Rate (m³/d)",
+                    min_value=0.0,
+                    max_value=_DEMO_MAX_RATE_M3_PER_DAY,
+                    value=float(min(max(default_rate, 0.0), _DEMO_MAX_RATE_M3_PER_DAY)),
+                    step=20.0,
+                    key=f"pump_rate_ov_{ctrl.scenario_id}_{selected_well_id}",
+                )
+                has_next = ctrl.session.clock.has_next()
+                b_on, b_off = st.columns(2)
+                if b_on.button(
+                    "Turn ON",
+                    type="primary",
+                    width="stretch",
+                    disabled=not has_next,
+                    key=f"btn_ov_pump_on_{ctrl.scenario_id}_{selected_well_id}",
+                ):
+                    try:
+                        if not math.isfinite(ov_rate) or ov_rate <= 0.0:
+                            raise ValueError("Turning pump ON requires a flow rate > 0 m³/day.")
+                        res = ctrl.set_well_pump_state(
+                            str(selected_well_id),
+                            is_on=True,
+                            rate_m3_per_day=float(ov_rate),
+                            override_future_events=True,
+                            max_rate_m3_per_day=_DEMO_MAX_RATE_M3_PER_DAY,
+                        )
+                        st.session_state["aquatrace_cmd_feedback"] = (
+                            f"{well_label_map.get(str(selected_well_id), selected_well_id)} set ON @ "
+                            f"{float(res['target_rate_m3_per_day']):.0f} m³/d "
+                            f"(effective t={float(res['applied_at_sim_time_days']):.3f} d)."
+                        )
+                        st.session_state["aquatrace_skip_next_tick"] = True
+                        st.rerun()
+                    except (ValueError, RuntimeError) as exc:
+                        st.error(str(exc))
+
+                if b_off.button(
+                    "Turn OFF",
+                    type="secondary",
+                    width="stretch",
+                    disabled=not has_next,
+                    key=f"btn_ov_pump_off_{ctrl.scenario_id}_{selected_well_id}",
+                ):
+                    try:
+                        res = ctrl.set_well_pump_state(
+                            str(selected_well_id),
+                            is_on=False,
+                            rate_m3_per_day=0.0,
+                            override_future_events=True,
+                            max_rate_m3_per_day=_DEMO_MAX_RATE_M3_PER_DAY,
+                        )
+                        st.session_state["aquatrace_cmd_feedback"] = (
+                            f"{well_label_map.get(str(selected_well_id), selected_well_id)} set OFF "
+                            f"(effective t={float(res['applied_at_sim_time_days']):.3f} d)."
+                        )
+                        st.session_state["aquatrace_skip_next_tick"] = True
+                        st.rerun()
+                    except (ValueError, RuntimeError) as exc:
+                        st.error(str(exc))
+
+                if sel_ps.get("command_pending"):
+                    st.caption("Command queued — click Play or Step (+1) to advance.")
+
+        # 2. Live Monitoring Readings (Simulated Operational Telemetry)
+        with st.container(border=True):
+            st.markdown('<div class="aq-panel-section-title">Live Monitoring</div>', unsafe_allow_html=True)
+            pzs = ctrl.observable_context.piezometers
+            if not pzs:
+                st.caption("No observation piezometers configured.")
+            else:
+                pz_ids = [p.piezometer_id for p in pzs]
+                pz_labels = {p.piezometer_id: f"{p.label} ({p.piezometer_id})" for p in pzs}
+                pz_idx = pz_ids.index(ctrl.selected_point_id) if ctrl.selected_point_id in pz_ids else 0
+                pt_id = st.selectbox(
+                    "Piezometer",
+                    options=pz_ids,
+                    index=pz_idx,
+                    format_func=lambda pid: pz_labels.get(pid, pid),
+                    key=f"ov_pz_select_{ctrl.scenario_id}",
+                )
+                ctrl.selected_point_id = pt_id
+
+                pz_obj = next(p for p in pzs if p.piezometer_id == pt_id)
+                pz_aq_id = pz_obj.aquifer_layer_id or ctrl.observable_context.aquifer.default_aquifer_id
+                solved_aq = next((a for a in solved_aqs if a.aquifer_id == pz_aq_id), solved_aqs[0])
+                latest_rec = ctrl.recovery_frames[step_i].get(pt_id) if (0 <= step_i < len(ctrl.recovery_frames)) else None
+
+                meas_pz = latest_tel.measurements.get(pt_id) if latest_tel else None
+                obs_head_val = (
+                    float(meas_pz.measured_head_m)
+                    if (meas_pz and meas_pz.channel_validity.water_level == ChannelStatus.VALID and meas_pz.measured_head_m is not None)
+                    else None
+                )
+                ref_head_val = (
+                    float(latest_rec.pre_pumping_baseline_head_m)
+                    if (latest_rec and latest_rec.pre_pumping_baseline_head_m is not None)
+                    else float(solved_aq.initial_head_m if solved_aq.initial_head_m is not None else ctrl.observable_context.aquifer.initial_head_m)
+                )
+
+                obs_lvl_str = f"{obs_head_val:.2f} m" if obs_head_val is not None else ("Not recorded" if latest_tel is None else "Unavailable")
+                ref_lvl_str = f"{ref_head_val:.2f} m"
+                if obs_head_val is not None:
+                    delta_h = obs_head_val - ref_head_val
+                    delta_str = f"{delta_h:+.2f} m"
+                else:
+                    delta_str = "0.00 m" if latest_tel is None else "Unavailable"
+
+                rec_str = _friendly_recovery_label(latest_rec, latest_tel is not None)
+
+                st.markdown(
+                    f'<div class="aq-live-metrics-grid">'
+                    f'<div class="aq-live-metric"><span class="aq-live-k">Water Level (Sim.)</span><span class="aq-live-v">{html.escape(obs_lvl_str)}</span></div>'
+                    f'<div class="aq-live-metric"><span class="aq-live-k">Reference Level</span><span class="aq-live-v">{html.escape(ref_lvl_str)}</span></div>'
+                    f'<div class="aq-live-metric"><span class="aq-live-k">Level Change (ΔH)</span><span class="aq-live-v">{html.escape(delta_str)}</span></div>'
+                    f'<div class="aq-live-metric"><span class="aq-live-k">Status / Recovery</span><span class="aq-live-v">{html.escape(rec_str)}</span></div>'
+                    f'</div>',
+                    unsafe_allow_html=True,
+                )
+
+                df_live = ctrl.get_observable_timeseries_df(pt_id)
+                if not df_live.empty and 0 <= step_i < len(ctrl.telemetry_frames) - 1:
+                    t_cut = ctrl.telemetry_frames[step_i].timestamp_days
+                    df_live = df_live[df_live["timestamp_days"] <= t_cut + 1e-12]
+                fig_trend = build_live_pz_trend_figure(
+                    df_live,
+                    pt_id,
+                    baseline_head_m=ref_head_val,
+                    uirevision=f"ov_live:{ctrl.scenario_id}:{pt_id}",
+                    height=148,
+                )
+                render_persistent_plotly_chart(fig_trend, key="overview_live_trend", height=148)
+
+    with main_3d_col:
+        plot_h = 525 if pres_mode else 480
+        with st.container(border=True):
+            hdr_l, hdr_r = st.columns([11, 1])
+            hdr_l.markdown(
+                '<div class="aq-twin-frame-header">'
+                '<span class="aq-twin-frame-title">Subsurface Digital Twin</span>'
+                '<span class="aq-twin-frame-meta">Blue cones show active groundwater flow toward operating pumps</span>'
+                '</div>',
+                unsafe_allow_html=True,
+            )
+            hdr_r.button(
+                "",
+                icon=":material/open_in_full:",
+                type="tertiary",
+                key="btn_overview_open_3d",
+                help="Open Digital Twin workspace",
+                on_click=_open_digital_twin_page,
+            )
+
+            fig_overview = build_aquifer_3d_figure(
+                field=next(iter(aquifer_fields.values()), None),
+                mode="operational",
+                observable_context=ctrl.observable_context,
+                truth_config=None,
+                show_darcy_flux=True,
+                strata_opacity=0.38,
+                aquifer_fields=aquifer_fields,
+                camera_preset="default",
+                view_style="cutaway",
+                show_layer_labels=True,
+                uirevision_key=f"overview_twin:{ctrl.scenario_id}",
+                latest_telemetry=latest_tel,
+                latest_residuals=latest_res,
+                latest_detections=latest_det,
+                reconstructed_wells=recon_wells,
+                pump_states=pump_states,
+                height=plot_h,
+                show_title=False,
+                paper_bgcolor="#142033",
+                scene_bgcolor="#142033",
+                highlight_well_id=selected_well_id,
+                flow_step_phase=max(step_i, 0),
+                simplify_legend=True,
+                show_colorbar=not pres_mode,
+            )
+            render_persistent_plotly_chart(fig_overview, key="overview_subsurface_3d", height=plot_h)
+
+    if (not pres_mode) and ctrl.telemetry_frames:
         pt_id = ctrl.selected_point_id
         latest_res_pt = ctrl.residual_frames[-1].points.get(pt_id)
         latest_det_pt = ctrl.detection_frames[-1].get(pt_id)
@@ -1069,7 +1302,7 @@ def render_evaluation_view(ctrl: DigitalTwinController) -> None:
     )
 
 
-_DEMO_MAX_RATE_M3_PER_DAY = 5000.0
+# Unified top-level constant defined near module imports
 
 
 def _status_badge_for_pump(op_status: str) -> tuple[str, StatusTone, str]:

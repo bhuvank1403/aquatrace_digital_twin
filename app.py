@@ -6,7 +6,7 @@ import time
 
 import streamlit as st
 
-from aquatrace.ui.controls import render_sidebar_controls, render_status_header
+from aquatrace.ui.controls import is_presentation_mode, render_sidebar_controls, render_status_header
 from aquatrace.ui.panels import (
     render_3d_view,
     render_configuration_view,
@@ -71,8 +71,9 @@ def _render_live_workspace_fragment() -> None:
 
     if page_now == "Overview":
         render_overview_view(controller, flow_unit, hist_idx=hist_idx)
-        with st.expander("Site & Hydraulic Configuration", expanded=False):
-            render_configuration_view(controller, flow_unit)
+        if not is_presentation_mode():
+            with st.expander("Site & Hydraulic Configuration", expanded=False):
+                render_configuration_view(controller, flow_unit)
     elif page_now == "Digital Twin":
         render_3d_view(controller, hist_idx)
     elif page_now == "Operations":

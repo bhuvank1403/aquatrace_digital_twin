@@ -24,6 +24,21 @@ WORKSPACE_NAV_ITEMS: tuple[tuple[str, str], ...] = (
 )
 WORKSPACE_PAGES: tuple[str, ...] = tuple(name for name, _ in WORKSPACE_NAV_ITEMS)
 
+_PRIMARY_NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
+    ("Overview", "Groundwater Environment", ":material/grid_view:"),
+    ("Monitoring", "Monitoring", ":material/monitor_heart:"),
+    ("Reports", "Reports", ":material/description:"),
+)
+_ADVANCED_NAV_ITEMS: tuple[tuple[str, str], ...] = (
+    ("Digital Twin", ":material/deployed_code:"),
+    ("Operations", ":material/tune:"),
+    ("Fingerprints", ":material/fingerprint:"),
+    ("Events", ":material/notifications:"),
+    ("Recovery", ":material/trending_up:"),
+    ("Sandbox", ":material/science:"),
+)
+_ADVANCED_PAGE_SET: frozenset[str] = frozenset(name for name, _ in _ADVANCED_NAV_ITEMS)
+
 _AQUATRACE_LOGO_SVG = (
     '<svg width="24" height="24" viewBox="0 0 28 28" fill="none" '
     'xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'
@@ -165,14 +180,35 @@ def render_status_header(ctrl: DigitalTwinController, is_playing: bool = False) 
         f"({completed_steps}/{clock.total_steps}) · {status_label}"
     )
     dot_color = "#22C55E" if status_label == "RUNNING" else ("#F59E0B" if status_label == "PAUSED" else "#22D3EE")
+    pres_badge = ' · <span style="color:#38BDF8;font-weight:600;">PRESENTATION</span>' if is_presentation_mode() else ""
     st.markdown(
         f'<div class="aq-topbar-status">'
-        f'<span class="aq-topbar-meta">{meta_txt}</span>'
+        f'<span class="aq-topbar-meta">{meta_txt}{pres_badge}</span>'
         f'<span class="aq-sim-badge" style="color:{dot_color};">'
         f'<span class="aq-sim-dot" style="background:{dot_color};"></span>SIMULATION</span>'
         f'</div>',
         unsafe_allow_html=True,
     )
+
+
+def is_presentation_mode() -> bool:
+    """Return True when streamlined Presentation Mode is enabled."""
+    return bool(st.session_state.get("aquatrace_presentation_mode", False))
+
+
+def toggle_presentation_mode() -> None:
+    """Flip Presentation Mode while preserving simulation state and keeping non-blocking playback."""
+    new_val = not bool(st.session_state.get("aquatrace_presentation_mode", False))
+    st.session_state["aquatrace_presentation_mode"] = new_val
+    st.session_state["aquatrace_skip_next_tick"] = True
+    if new_val and st.session_state.get("aquatrace_active_page") in _ADVANCED_PAGE_SET:
+        st.session_state["aquatrace_active_page"] = "Overview"
+
+
+def _on_presentation_toggle() -> None:
+    st.session_state["aquatrace_skip_next_tick"] = True
+    if is_presentation_mode() and st.session_state.get("aquatrace_active_page") in _ADVANCED_PAGE_SET:
+        st.session_state["aquatrace_active_page"] = "Overview"
 
 
 def _select_workspace_page(page_id: str) -> None:
@@ -259,12 +295,15 @@ def _on_playback_speed_change() -> None:
 
 
 def render_sidebar_controls(ctrl: DigitalTwinController) -> tuple[str, str, str]:
-    """Render brand lockup, left WORKSPACE navigation rail, and collapsible simulation controls."""
+    """Render brand lockup, simplified WORKSPACE navigation rail, Presentation Mode toggle, and simulation controls."""
     if "aquatrace_is_playing" not in st.session_state:
         st.session_state["aquatrace_is_playing"] = False
+    if "aquatrace_presentation_mode" not in st.session_state:
+        st.session_state["aquatrace_presentation_mode"] = False
     if st.session_state.get("aquatrace_active_page") not in WORKSPACE_PAGES:
         st.session_state["aquatrace_active_page"] = "Overview"
     active_page: str = str(st.session_state["aquatrace_active_page"])
+    pres_mode = is_presentation_mode()
 
     with st.sidebar:
         st.markdown(
@@ -273,11 +312,18 @@ def render_sidebar_controls(ctrl: DigitalTwinController) -> tuple[str, str, str]
             unsafe_allow_html=True,
         )
 
+        st.toggle(
+            "Presentation Mode",
+            key="aquatrace_presentation_mode",
+            on_change=_on_presentation_toggle,
+            help="Expand the 3D groundwater environment and hide advanced technical menus for clear project demonstrations.",
+        )
+
         with st.container(border=True):
             st.markdown('<div class="aq-workspace-label">WORKSPACE</div>', unsafe_allow_html=True)
-            for page_id, icon_name in WORKSPACE_NAV_ITEMS:
+            for page_id, display_label, icon_name in _PRIMARY_NAV_ITEMS:
                 st.button(
-                    page_id,
+                    display_label,
                     icon=icon_name,
                     type="primary" if active_page == page_id else "secondary",
                     width="stretch",
@@ -285,6 +331,18 @@ def render_sidebar_controls(ctrl: DigitalTwinController) -> tuple[str, str, str]
                     on_click=_select_workspace_page,
                     args=(page_id,),
                 )
+            if not pres_mode:
+                with st.expander("Advanced Analysis", expanded=(active_page in _ADVANCED_PAGE_SET)):
+                    for page_id, icon_name in _ADVANCED_NAV_ITEMS:
+                        st.button(
+                            page_id,
+                            icon=icon_name,
+                            type="primary" if active_page == page_id else "secondary",
+                            width="stretch",
+                            key=f"nav_btn_{page_id}",
+                            on_click=_select_workspace_page,
+                            args=(page_id,),
+                        )
 
         scenarios: Iterable[str] = list_scenarios()
         scenario_list = list(scenarios)
@@ -365,65 +423,69 @@ def render_sidebar_controls(ctrl: DigitalTwinController) -> tuple[str, str, str]
                 help="Controls how many physical timesteps advance per automatic playback tick (does not alter physics timestep dt).",
             )
 
-        with st.expander("Batch & Display Options", expanded=False):
-            b1, b2, b3 = st.columns(3)
-            b1.button(
-                "Run +10",
-                width="stretch",
-                disabled=not clock.has_next(),
-                key="btn_run_10",
-                on_click=_on_step_batch,
-                args=(ctrl, 10),
-                help="Advance 10 deterministic timesteps.",
-            )
-            b2.button(
-                "Run +50",
-                width="stretch",
-                disabled=not clock.has_next(),
-                key="btn_run_50",
-                on_click=_on_step_batch,
-                args=(ctrl, 50),
-                help="Advance 50 deterministic timesteps.",
-            )
-            b3.button(
-                "Run All",
-                width="stretch",
-                disabled=not clock.has_next(),
-                key="btn_run_all",
-                on_click=_on_step_batch,
-                args=(ctrl, None),
-                help="Run remaining steps through scenario end duration.",
-            )
-
-            point_ids = [p.piezometer_id for p in ctrl.observable_context.piezometers]
-            pt_idx = point_ids.index(ctrl.selected_point_id) if ctrl.selected_point_id in point_ids else 0
-            ctrl.selected_point_id = st.selectbox(
-                "Selected Piezometer",
-                options=point_ids,
-                index=pt_idx,
-                key="sidebar_point_select",
-                help="Primary piezometer highlighted across Monitoring, Fingerprints, and Recovery views.",
-            )
-
-            flow_unit = st.radio(
-                "Flow Rate Display Unit",
-                options=["m3/d", "L/min", "m3/h"],
-                index=0,
-                horizontal=True,
-                key="sidebar_flow_unit",
-                help="Display unit for flow summaries (internal solver always uses canonical m3/d).",
-            )
-
-            max_step = max(len(ctrl.telemetry_frames) - 1, 0)
-            hist_idx = 0
-            if len(ctrl.telemetry_frames) > 1:
-                hist_idx = st.slider(
-                    "3D Snapshot Step Index",
-                    min_value=0,
-                    max_value=max_step,
-                    value=max_step,
-                    key="sidebar_hist_idx",
-                    help="Inspect historical already-computed simulation steps in 3D without rewinding the clock.",
+        if not pres_mode:
+            with st.expander("Batch & Display Options", expanded=False):
+                b1, b2, b3 = st.columns(3)
+                b1.button(
+                    "Run +10",
+                    width="stretch",
+                    disabled=not clock.has_next(),
+                    key="btn_run_10",
+                    on_click=_on_step_batch,
+                    args=(ctrl, 10),
+                    help="Advance 10 deterministic timesteps.",
                 )
+                b2.button(
+                    "Run +50",
+                    width="stretch",
+                    disabled=not clock.has_next(),
+                    key="btn_run_50",
+                    on_click=_on_step_batch,
+                    args=(ctrl, 50),
+                    help="Advance 50 deterministic timesteps.",
+                )
+                b3.button(
+                    "Run All",
+                    width="stretch",
+                    disabled=not clock.has_next(),
+                    key="btn_run_all",
+                    on_click=_on_step_batch,
+                    args=(ctrl, None),
+                    help="Run remaining steps through scenario end duration.",
+                )
+
+                point_ids = [p.piezometer_id for p in ctrl.observable_context.piezometers]
+                pt_idx = point_ids.index(ctrl.selected_point_id) if ctrl.selected_point_id in point_ids else 0
+                ctrl.selected_point_id = st.selectbox(
+                    "Selected Piezometer",
+                    options=point_ids,
+                    index=pt_idx,
+                    key="sidebar_point_select",
+                    help="Primary piezometer highlighted across Monitoring, Fingerprints, and Recovery views.",
+                )
+
+                flow_unit = st.radio(
+                    "Flow Rate Display Unit",
+                    options=["m3/d", "L/min", "m3/h"],
+                    index=0,
+                    horizontal=True,
+                    key="sidebar_flow_unit",
+                    help="Display unit for flow summaries (internal solver always uses canonical m3/d).",
+                )
+
+                max_step = max(len(ctrl.telemetry_frames) - 1, 0)
+                hist_idx = 0
+                if len(ctrl.telemetry_frames) > 1:
+                    hist_idx = st.slider(
+                        "3D Snapshot Step Index",
+                        min_value=0,
+                        max_value=max_step,
+                        value=max_step,
+                        key="sidebar_hist_idx",
+                        help="Inspect historical already-computed simulation steps in 3D without rewinding the clock.",
+                    )
+        else:
+            flow_unit = str(st.session_state.get("sidebar_flow_unit", "m3/d"))
+            hist_idx = max(len(ctrl.telemetry_frames) - 1, 0)
 
     return active_page, flow_unit, str(hist_idx)

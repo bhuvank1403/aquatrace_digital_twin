@@ -748,3 +748,77 @@ def build_operational_event_timeline_figure(
         uirevision=uirevision,
     )
     return fig
+
+
+def build_live_pz_trend_figure(
+    df: pd.DataFrame,
+    point_id: str,
+    baseline_head_m: float | None = None,
+    *,
+    uirevision: str | None = None,
+    height: int = 165,
+) -> go.Figure:
+    """Compact live water-level trend chart for the primary Groundwater Monitoring Environment."""
+    fig = go.Figure()
+    pt = get_plotly_theme_layout()
+
+    if not df.empty and "timestamp_days" in df.columns:
+        ts = df["timestamp_days"]
+        if baseline_head_m is not None and len(ts) >= 1:
+            fig.add_trace(
+                go.Scatter(
+                    x=[float(ts.iloc[0]), float(ts.iloc[-1]) if len(ts) > 1 else float(ts.iloc[0]) + 0.05],
+                    y=[float(baseline_head_m), float(baseline_head_m)],
+                    mode="lines",
+                    line=dict(color="#64748B", width=1.1, dash="dash"),
+                    name="Reference",
+                    hovertemplate="Initial / Reference: %{y:.3f} m<extra></extra>",
+                )
+            )
+        if "expected_head_m" in df.columns and df["expected_head_m"].notna().any():
+            fig.add_trace(
+                go.Scatter(
+                    x=ts,
+                    y=df["expected_head_m"],
+                    mode="lines",
+                    line=dict(color="#94A3B8", width=1.2, dash="dot"),
+                    name="Expected (Reg.)",
+                    hovertemplate="Expected (Reg.): %{y:.3f} m @ t=%{x:.3f}d<extra></extra>",
+                )
+            )
+        if "observed_head_m" in df.columns and df["observed_head_m"].notna().any():
+            fig.add_trace(
+                go.Scatter(
+                    x=ts,
+                    y=df["observed_head_m"],
+                    mode="lines+markers",
+                    line=dict(color="#22D3EE", width=2.2),
+                    marker=dict(size=3.5, color="#22D3EE"),
+                    name="Observed",
+                    hovertemplate="Observed: %{y:.3f} m @ t=%{x:.3f}d<extra></extra>",
+                )
+            )
+    else:
+        fig.add_annotation(
+            text="Start simulation (Play / Step) to record water levels",
+            xref="paper",
+            yref="paper",
+            x=0.5,
+            y=0.5,
+            showarrow=False,
+            font=dict(size=11, color="#94A3B8"),
+        )
+
+    fig.update_layout(
+        height=int(height),
+        margin=dict(l=42, r=8, t=24, b=22),
+        paper_bgcolor="#142033",
+        plot_bgcolor="#0F192A",
+        font=pt["font"],
+        xaxis=dict(title=dict(text="Time (days)", font=dict(size=10)), gridcolor="#26364B", zerolinecolor="#26364B", tickfont=dict(size=9)),
+        yaxis=dict(title=dict(text="Level (m)", font=dict(size=10)), gridcolor="#26364B", zerolinecolor="#26364B", tickfont=dict(size=9)),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0, font=dict(size=9)),
+        uirevision=uirevision or f"live_pz_trend:{point_id}",
+    )
+    return fig
+
