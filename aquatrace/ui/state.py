@@ -807,7 +807,7 @@ def get_or_init_controller(session_state: dict) -> DigitalTwinController:
     """Retrieve or initialize singleton DigitalTwinController in Streamlit session_state."""
     key = "aquatrace_controller"
     if key not in session_state or not isinstance(session_state[key], DigitalTwinController):
-        cfg = load_scenario("S02")
+        cfg = load_scenario("S13")
         ctrl = DigitalTwinController(config=cfg, scenario_id=cfg.scenario_id)
         session_state[key] = ctrl
     return session_state[key]

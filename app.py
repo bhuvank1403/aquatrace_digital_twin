@@ -71,9 +71,6 @@ def _render_live_workspace_fragment() -> None:
 
     if page_now == "Overview":
         render_overview_view(controller, flow_unit, hist_idx=hist_idx)
-        if not is_presentation_mode():
-            with st.expander("Site & Hydraulic Configuration", expanded=False):
-                render_configuration_view(controller, flow_unit)
     elif page_now == "Digital Twin":
         render_3d_view(controller, hist_idx)
     elif page_now == "Operations":

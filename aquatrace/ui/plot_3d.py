@@ -452,8 +452,8 @@ def build_aquifer_3d_figure(
                 x=np.array([[gx0, gx1], [gx0, gx1]]),
                 y=np.array([[gy0, gy0], [gy1, gy1]]),
                 z=np.full((2, 2), static_geom["z_ground"], dtype=float),
-                colorscale=[[0, "#5c694b"], [1, "#5c694b"]],
-                opacity=0.22 if view_style == "cutaway" else 0.10,
+                colorscale=[[0, "#6aa94a"], [1, "#6aa94a"]],
+                opacity=0.28 if view_style == "cutaway" else 0.12,
                 showscale=False,
                 name="Ground Surface (0 m bgl)",
                 legendgroup="confining_strata",
@@ -463,9 +463,9 @@ def build_aquifer_3d_figure(
             )
         )
 
-        # Warm earth/brown clay & shale palette starkly separating confining units from water-bearing aquifers
-        stratum_palette = ["#9a7449", "#735536", "#4a3b2c", "#634c38"]
-        eff_strata_op = max(0.28, min(strata_opacity * 1.45, 0.72)) if view_style == "cutaway" else max(0.08, min(strata_opacity * 0.45, 0.22))
+        # Warm earth/ochre clay & shale palette starkly separating confining units from water-bearing aquifers
+        stratum_palette = ["#c9a26b", "#b88d52", "#474b54", "#8a5a33"]
+        eff_strata_op = max(0.32, min(strata_opacity * 1.45, 0.72)) if view_style == "cutaway" else max(0.08, min(strata_opacity * 0.45, 0.22))
         for idx, sb in enumerate(static_geom["strata_blocks"]):
             col = stratum_palette[idx % len(stratum_palette)]
             prisms = sb["cutaway_prisms"] if view_style == "cutaway" else [sb["full_v"]]
@@ -482,15 +482,15 @@ def build_aquifer_3d_figure(
                     verts=verts,
                     color=col,
                     opacity=eff_strata_op,
-                    name="Soil & Confining Layers" if simplify_legend else sb["name"],
+                    name="Confining Layer" if simplify_legend else sb["name"],
                     hovertemplate=hover,
                     legendgroup="confining_strata",
                     legendgrouptitle=None,
                     showlegend=(idx == 0 and p_idx == 0) if simplify_legend else (p_idx == 0),
                 )
 
-        # Crisp cyan-teal Shallow Aquifer vs deep royal-cobalt Deep Aquifer blocks
-        aq_palette = ["#0e7490", "#1e40af", "#0369a1"]
+        # Crisp cyan Shallow Aquifer vs royal-cobalt Deep Aquifer blocks
+        aq_palette = ["#18b8f0", "#1b4fd8", "#0369a1"]
         eff_aq_op = max(0.30, min(strata_opacity * 1.55, 0.72)) if view_style == "cutaway" else max(0.09, min(strata_opacity * 0.48, 0.24))
         for idx, ab in enumerate(static_geom["aquifer_blocks"]):
             if ab["aquifer_id"] not in active_aq_filter:
@@ -504,16 +504,21 @@ def build_aquifer_3d_figure(
                 f"Elevation: {ab['bot_elev_m']:.1f}–{ab['top_elev_m']:.1f} m<extra></extra>"
             )
             for p_idx, verts in enumerate(prisms):
+                aq_short_name = (
+                    "Shallow Aquifer"
+                    if ("shallow" in ab["aquifer_id"].lower() or "shallow" in ab["name"].lower())
+                    else ("Deep Aquifer" if ("deep" in ab["aquifer_id"].lower() or "deep" in ab["name"].lower()) else ab["name"])
+                )
                 _add_mesh3d_prism(
                     fig,
                     verts=verts,
                     color=col,
                     opacity=eff_aq_op,
-                    name="Confined Aquifers" if simplify_legend else f"{ab['name']} (Confined Block)",
+                    name=aq_short_name if simplify_legend else f"{ab['name']} (Confined Block)",
                     hovertemplate=hover,
                     legendgroup="aquifers",
                     legendgrouptitle=None if simplify_legend else ("Confined Aquifers" if idx == 0 and p_idx == 0 else None),
-                    showlegend=(idx == 0 and p_idx == 0) if simplify_legend else (p_idx == 0),
+                    showlegend=(p_idx == 0),
                 )
 
     # Permanent readable geological labels along back-right edge + interior cutaway callouts
@@ -614,15 +619,15 @@ def build_aquifer_3d_figure(
                         project=dict(z=False),
                     )
                 ),
-                    colorbar=dict(
-                        title=dict(text=cb_title, font=dict(size=10)),
-                        x=1.01,
-                        y=cb_y,
-                        thickness=8,
-                        len=0.34,
-                        tickfont=dict(size=9),
-                    ),
-                    showscale=show_colorbar,
+                colorbar=dict(
+                    title=dict(text=cb_title, font=dict(size=10)),
+                    x=1.01,
+                    y=cb_y,
+                    thickness=8,
+                    len=0.34,
+                    tickfont=dict(size=9),
+                ),
+                showscale=show_colorbar,
                     name=(f"{aq.name} Water Level" if simplify_legend else f"Potentiometric Surface — {aq.name} ({mode_tag})"),
                     legendgroup="hydraulics",
                     legendgrouptitle_text=None if simplify_legend else ("Hydraulic Surfaces" if idx == 0 else None),
@@ -789,6 +794,7 @@ def build_aquifer_3d_figure(
                 tag = "[REC]" if (latest_telemetry is not None and had_prior_pump) else "[OFF]"
 
             well_disp = _short_well_label(w.well_id, w.label)
+            aq_badge = "Shallow" if "shallow" in w_aq.lower() else ("Deep" if "deep" in w_aq.lower() else w_aq)
             flow_text = f"{flow_obs:.2f} m3/d" if flow_obs is not None else "Unavailable"
             wl_text = "Monitored" if w.water_level_monitored else "NOT_APPLICABLE (Unmonitored)"
             recon_rate = recon_w.schedule[-1].rate_m3_per_day if (recon_w is not None and recon_w.schedule) else None
@@ -830,16 +836,16 @@ def build_aquifer_3d_figure(
                         color=scr_col,
                         opacity=0.98,
                         flatshading=True,
-                        name="Registered Borewells" if simplify_legend else f"Registered Well: {w.well_id} ({w_aq})",
+                        name="Borewell" if simplify_legend else f"Registered Well: {w.well_id} ({w_aq})",
                         legendgroup="wells",
                         legendgrouptitle_text=None if simplify_legend else ("Registered Borewells (Schematic)" if w_idx == 0 else None),
                         showlegend=(w_idx == 0) if simplify_legend else True,
                         hovertemplate=hover_well + "<extra></extra>",
                     )
                 )
-            # Surface cyan/amber wellhead collar
+            # Surface emerald/slate wellhead collar
             is_selected_well = highlight_well_id is not None and w.well_id == highlight_well_id
-            collar_col = "#f59e0b" if is_pumping else ("#38bdf8" if is_selected_well else ("#22d3ee" if not cmd_pending else "#fb923c"))
+            collar_col = "#1fc16b" if is_pumping else ("#f5b83d" if cmd_pending else ("#2fa8ff" if is_selected_well else "#3b465c"))
             wx, wy, wz, wi, wj, wk = wm["wellhead"]
             fig.add_trace(
                 go.Mesh3d(
@@ -853,14 +859,16 @@ def build_aquifer_3d_figure(
                     hovertemplate=hover_well + "<extra></extra>",
                 )
             )
+            aq_tag_short = "S" if "shallow" in w_aq.lower() else ("D" if "deep" in w_aq.lower() else w_aq)
             # Surface pump symbol + concise borewell identifier (+ optional selection halo)
+            base_lbl = f"Well {well_disp} [{aq_tag_short}]" if (simplify_legend and len(solved_aquifers) > 1 and len(well_disp) <= 2) else well_disp
             short_txt = (
-                f"{well_disp} [ON]"
+                f"{base_lbl} [ON]"
                 if is_pumping
                 else (
-                    f"{well_disp} {tag}"
+                    f"{base_lbl} {tag}"
                     if (cmd_pending or (latest_telemetry is not None and not flow_valid) or tag == "[REC]")
-                    else well_disp
+                    else base_lbl
                 )
             )
             if is_selected_well:
@@ -999,6 +1007,12 @@ def build_aquifer_3d_figure(
                     )
                 )
             # Surface cap & readable PZ label above ground, plus downhole sensor marker at observation depth
+            pz_cap_col = "#2f8cf0" if simplify_legend else "#f59e0b"
+            pz_lbl_txt = (
+                f"{pz_disp} ({obs_head_val:.1f} m)"
+                if (simplify_legend and obs_head_val is not None)
+                else pz_disp
+            )
             fig.add_trace(
                 go.Scatter3d(
                     x=[p.x_m, p.x_m],
@@ -1007,14 +1021,14 @@ def build_aquifer_3d_figure(
                     mode="markers+text",
                     marker=dict(
                         size=[6, 7],
-                        color=["#f59e0b", marker_col],
+                        color=[pz_cap_col, marker_col],
                         symbol=["circle", marker_sym],
                         line=dict(color="#0f172a", width=1),
                     ),
-                    text=[pz_disp, ""],
+                    text=[pz_lbl_txt, ""],
                     textposition="top center",
-                    textfont=dict(size=10, color="#fbbf24"),
-                    name="Piezometers" if simplify_legend else f"Piezometer: {p.piezometer_id} [{status_str}]",
+                    textfont=dict(size=10, color="#cfe0ff" if simplify_legend else "#fbbf24"),
+                    name="Piezometer" if simplify_legend else f"Piezometer: {p.piezometer_id} [{status_str}]",
                     legendgroup="piezometers",
                     legendgrouptitle_text=None if simplify_legend else ("Observation Piezometers" if p_idx == 0 else None),
                     showlegend=(p_idx == 0) if simplify_legend else True,

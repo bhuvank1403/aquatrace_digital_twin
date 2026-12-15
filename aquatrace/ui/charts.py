@@ -792,8 +792,8 @@ def build_live_pz_trend_figure(
                     x=ts,
                     y=df["observed_head_m"],
                     mode="lines+markers",
-                    line=dict(color="#22D3EE", width=2.2),
-                    marker=dict(size=3.5, color="#22D3EE"),
+                    line=dict(color="#2fa8ff", width=2.4),
+                    marker=dict(size=4.5, color="#58b9ff", line=dict(color="#0b1731", width=1)),
                     name="Observed",
                     hovertemplate="Observed: %{y:.3f} m @ t=%{x:.3f}d<extra></extra>",
                 )
@@ -812,11 +812,11 @@ def build_live_pz_trend_figure(
     fig.update_layout(
         height=int(height),
         margin=dict(l=42, r=8, t=24, b=22),
-        paper_bgcolor="#142033",
-        plot_bgcolor="#0F192A",
+        paper_bgcolor="#0b1730",
+        plot_bgcolor="#081226",
         font=pt["font"],
-        xaxis=dict(title=dict(text="Time (days)", font=dict(size=10)), gridcolor="#26364B", zerolinecolor="#26364B", tickfont=dict(size=9)),
-        yaxis=dict(title=dict(text="Level (m)", font=dict(size=10)), gridcolor="#26364B", zerolinecolor="#26364B", tickfont=dict(size=9)),
+        xaxis=dict(title=dict(text="Time (days)", font=dict(size=10)), gridcolor="#1b2d52", zerolinecolor="#1b2d52", tickfont=dict(size=9)),
+        yaxis=dict(title=dict(text="Level (m)", font=dict(size=10)), gridcolor="#1b2d52", zerolinecolor="#1b2d52", tickfont=dict(size=9)),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0, font=dict(size=9)),
         uirevision=uirevision or f"live_pz_trend:{point_id}",
     )
